@@ -1,0 +1,19 @@
+[package]
+name = "bb"
+description = "Unofficial Bad Blood DOS engine front-end in Rust/SDL2 (needs your own game files)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bb-assets = { path = "../bb-assets" }
+sdl2 = "0.37"
+png = "0.17"
+
+[features]
+bundled = ["sdl2/bundled", "sdl2/static-link"]
+windows-gui = []
+
+[lints]
+workspace = true

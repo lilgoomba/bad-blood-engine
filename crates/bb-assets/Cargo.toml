@@ -1,0 +1,12 @@
+[package]
+name = "bb-assets"
+description = "DOS asset decoders and world loader for Bad Blood (1990) — bring your own game files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

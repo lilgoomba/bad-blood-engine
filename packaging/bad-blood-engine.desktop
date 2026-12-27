@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bad Blood Engine
+Comment=Unofficial Bad Blood (1990) DOS engine in Rust/SDL2
+Exec=bb
+Icon=bad-blood-engine
+Categories=Game;RolePlaying;
+Terminal=false

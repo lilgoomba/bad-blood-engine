@@ -1,0 +1,18 @@
+[package]
+name = "bbview"
+description = "World map and shape viewer for Bad Blood DOS assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bb-assets = { path = "../bb-assets" }
+sdl2 = "0.37"
+png = "0.17"
+
+[features]
+bundled = ["sdl2/bundled", "sdl2/static-link"]
+
+[lints]
+workspace = true

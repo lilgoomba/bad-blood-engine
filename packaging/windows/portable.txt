@@ -1,0 +1,1 @@
+Place your original MS-DOS Bad Blood game files in a "gamedata" folder beside the EXE.
