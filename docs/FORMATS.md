@@ -44,26 +44,66 @@ Followed by RLE span records until `key == 0`:
   - `(cnt & 1) == 0`: `n` literal bytes.
   - `(cnt & 1) == 1`: 1 byte repeated `n` times.
 
-Observed containers in the DOS release:
-- Full-screen / cutscene: `TITLE0.SHP` (8 frames, 320×200), `TITLE1.SHP` (10 frames, 320×200), `CREDITS.SHP` (10 shapes), `CREDITS1.SHP` (1 frame, 320×200), `INTRO.SHP` (42 shapes, 239×88), `END.SHP` (32 shapes, 239×88).
-- HUD / UI: `VBBB.C00` (Populux TV title frame, 320×200), `VBBB.C01` (bottom gameplay HUD bar, 320×200 with 320×128 transparent top viewport), `VBOT.C00` (2 shapes, 30×95), `VWIN.C00`.
-- Sprites: `VPC.C00..C02` (73 shapes each, 3 playable characters), `VPEP.C00..C01` (NPCs), `VMON.C00..C26, C99` (monsters), `VOBJ.C00` (36 object shapes), `VEXP.C00` (explosions), `VMIS.C00` (projectiles), `VDAY.C00..C03`.
-
 ## 4. 4-Level World Maps (`C00`, `C01`, `C02`)
 
-Three independent map layers (`C00` Overworld, `C01` Interiors/Settlements, `C02` Underground) share identical geometry:
+Three independent map layers (`C00` Overworld, `C01` Crater/Settlement, `C02` Underground) share identical geometry:
 
 1. **`VCELL.C0x`** (81,920 bytes decompressed): 1,280 cells of 8×8 VGA pixels (64 bytes/cell, row-major).
 2. **`TIL.C0x`** (40,960 bytes decompressed): 1,280 tiles of 4×4 `u16` cell indices (32×32 pixels/tile, row-major).
-3. **`TYPE.C0x`** (2,560 bytes decompressed): 1,280 `u16` terrain/attribute words (one per tile).
+3. **`TYPE.C0x`** (2,560 bytes decompressed): 1,280 `u16` **per-cell** terrain attribute bitmasks (indexed by the 8×8 cell ID from `TIL.C0x`, not by tile ID).
 4. **`BLX.C0x`** (24,576 bytes decompressed): 768 blocks of 4×4 `u16` tile indices (128×128 pixels/block, row-major).
-5. **`MAP.C0x`** (8,192 bytes decompressed): 64×64 `u16` block indices (256×256 tiles = 8,192×8,192 pixels). Values `>= 768` (e.g. `0x5555` in `MAP.C01`) represent unused/empty blocks.
+5. **`MAP.C0x`** (8,192 bytes decompressed): 64×64 `u16` block indices (256×256 tiles = 1,024×1,024 cells = 8,192×8,192 pixels). Values `>= 768` represent unused/empty blocks.
 
-## 5. Font, Text, State & Executables
+### `TYPE.C00..C02` Per-Cell Bitmasks (Decoded from `GAME.EXE`)
+
+| Bit | Mask | Behavior in `GAME.EXE` |
+| --- | --- | --- |
+| — | `0x0000` | Passable land |
+| 0 | `0x0001` | Solid wall/obstacle (blocks movement and projectiles) |
+| 1 | `0x0002` | Stairs up inside a multi-floor building overlay |
+| 2 | `0x0004` | Stairs down inside a multi-floor building overlay |
+| 3 | `0x0008` | Building/hut entrance trigger (when moving North/West outdoors; resolved via `BLD.000`) |
+| 4 | `0x0010` | Building/hut exit threshold (returns outdoors when stepping South/East off the cell) |
+| 5 | `0x0020` | Impassable terrain/furniture (blocks movement, not projectiles) |
+| 6 | `0x0040` | Water (impassable on foot unless in watercraft) |
+| 7 | `0x0080` | Present on 14 cells in `TYPE.C00`; not tested by `GAME.EXE` collision |
+| 8 | `0x0100` | Interactive machinery switch (`TYPE.C02`, 3 cells) |
+| 9 | `0x0200` | Minor hazard (paired with `0x0020`: blocks movement and deals 2 HP damage) |
+| 10 | `0x0400` | Major hazard (paired with `0x0020`: blocks movement and deals 5 HP damage) |
+
+## 5. Building Interiors (`BLD.000` & `HUT.000`)
+
+- **`BLD.000`** (3,362 bytes, uncompressed):
+  - `0x000..0x118`: 140 × `u16` entrance block X (`0..63`)
+  - `0x118..0x230`: 140 × `u16` entrance block Y (`0..63`)
+  - `0x230..0x348`: 140 × `u16` entrance map layer (`0..2`)
+  - `0x348..0x460`: 140 × `u16` locked flag (`0` = unlocked)
+  - `0x460..0x578`: 140 × `u16` hut metadata index
+  - `0x578..0x57a`: `u16` entrance count
+  - `0x57a..0x8fa`: 64 × 14-byte hut metadata structs (`origin_cell_x, origin_cell_y, unk, width_tiles, height_tiles, floor_stride_tiles, hut_data_id`)
+- **`HUT.000`** (7,784 bytes, uncompressed):
+  - `u32` LE offset table (58 entries, first offset = `232`), followed by per-hut `u16` LE tile index grids (capped at `0x600` bytes). Tile `0x00ff` falls through transparently to the underlying world map. Multi-floor huts store floors sequentially at stride `floor_stride_tiles`.
+
+## 6. Layer Transitions & Initial State (`GAM.099` & `GAME.EXE`)
+
+- **`GAM.099`** (14,655 bytes, uncompressed): Initial new-game state. Relevant offsets:
+  - `+3333`: `u16` character index (`0`)
+  - `+3341`: `i16` player cell X (`777`)
+  - `+3343`: `i16` player cell Y (`390`)
+  - `+3345`: `i16` active building ID (`4` = starting village hut; `-1` = outdoors)
+  - `+3347`: `u16` floor (`0`)
+  - `+5857`: `u16` map layer (`0` = `C00` Overworld)
+  - `+13227`: 16 × 16-byte trigger zone table (`x1, x2, y1, y2, layer, building_id, floor, active`, half-open `[x1..x2) × [y1..y2)`)
+- **Six inter-layer portals** (zones 2, 3, 4, 5, 14, 15 in `GAME.EXE`):
+  - `C00` outdoors `[76..82, 619..622)` ↔ `C01` outdoors `(125, 233)` / `[119..131, 235..240)` → `(77, 623)`
+  - `C00` Hut #27 `[925..928, 872..876)` ↔ `C02` outdoors `(983, 942)` / `[979..982, 940..944)` → `(929, 877)`
+  - `C01` Hut #46 `[59..66, 35..41)` ↔ `C02` outdoors `(692, 675)` / `[689..692, 673..676)` → `(59, 37)`
+  - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. Until dialogue/quests are implemented in Phase 3, all six portals are active by default.
+
+## 7. Font, Text & Executables
 
 - **`FON.C00`**: Decompresses to 1,024 bytes — 128 ASCII 8×8 1-bpp glyphs (MSB-left).
 - **`MSG.C00`** (LZW, 10,114 bytes decompressed) and **`MSG.001`** (uncompressed, 27,465 bytes): UI prompts and NPC dialogue strings.
-- **`GAM.000..002, 099`** (14,655 bytes each): Initial/save world state files.
-- **`GEN.000`**, **`BLD.000`**, **`HUT.000`**, **`THG.DAT`**: World entity, building, hut, and object placement tables.
+- **`GEN.000`**, **`THG.DAT`**: World entity and object placement tables.
 - **`INTRO.CON`**, **`ALL.CON`**: Plaintext asset manifest / cutscene sequencing scripts.
 - **Executables**: `BADBLOOD.EXE` (Microsoft C launcher), `BADB.EXE` (Borland Turbo C title/intro/credits), `GAME.EXE` (Borland Turbo C main game).

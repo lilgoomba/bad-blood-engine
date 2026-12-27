@@ -10,6 +10,7 @@ pub mod lzw;
 pub mod map;
 pub mod palette;
 pub mod shape;
+pub mod world;
 
 use std::fmt;
 use std::io;

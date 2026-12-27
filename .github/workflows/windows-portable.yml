@@ -1,9 +1,9 @@
 name: Windows portable
 
+# Packaging policy: only Linux x86_64 AppImage builds are produced until beta.
+# This workflow is manual-only (workflow_dispatch) and does not run automatically.
 on:
   workflow_dispatch:
-  push:
-    branches: [windows-portable]
 
 env:
   CARGO_TERM_COLOR: always

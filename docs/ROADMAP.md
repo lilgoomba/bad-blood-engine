@@ -2,7 +2,12 @@
 
 This tracks the staged path from the initial asset/rendering foundation to a playable *Bad Blood* (1990, MS-DOS) remake engine. Defaults will preserve the original DOS game behavior; optional quality-of-life features come later.
 
-## Phase 1 — Asset Pipeline & World Viewer (Current: 0.1.0-alpha.1)
+## Packaging Policy
+
+- **Pre-beta (alpha)**: Build and distribute **Linux x86_64 AppImage only**. No original game files are bundled.
+- **Windows portable builds**: Deferred until beta. The Windows portable ZIP workflow (`.github/workflows/windows-portable.yml`) is manual-only (`workflow_dispatch`) and does not run automatically. The CI Windows compile/test check remains active without publishing release artifacts.
+
+## Phase 1 — Asset Pipeline & World Viewer (0.1.0-alpha.1)
 
 - [x] Origin Systems LZW decompressor (9–12-bit LSB-first)
 - [x] VGA palette loaders (`VPAL.C00`, `TITLEPAL.VGA`, `INTROPAL.VGA`)
@@ -12,24 +17,29 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] SDL2 front-end (`bb`) and map viewer (`bbview`) with `--screenshot` capture
 - [x] Case-insensitive bring-your-own-game-files discovery
 
-## Phase 2 — Entities, Collision & World State
+## Phase 2 — Collision, Transitions & World State (Current)
 
-- [ ] Decode `TYPE.C00..C02` terrain passability, water/hazard, door, and transition flags
-- [ ] Decode `GAM.000..002, 099` (14,655-byte initial/save state records: player position, stats, inventory, entity states)
-- [ ] Decode `GEN.000`, `BLD.000`, `HUT.000`, and `THG.DAT` (world object, building, hut, and portal tables)
+- [x] Decode `TYPE.C00..C02` per-cell terrain passability, water, hazard, door, stairs, and switch flags from `GAME.EXE`
+- [x] Decode `BLD.000` and `HUT.000` building/hut interior overlays and multi-floor stairs
+- [x] Decode `GAM.099` starting player position and inter-layer portal table (`C00` ↔ `C01` ↔ `C02`)
+- [x] Implement player movement with cell-level collision (default), debug free-pan camera (`F`), building entry/exit, and all six layer transitions
+- [x] Linux x86_64 AppImage packaging (no game data bundled)
+- [ ] Decode remaining `GAM.000..002, 099` fields (stats, inventory, entity states, story flags)
+- [ ] Decode `GEN.000` and `THG.DAT` (world NPC, monster, and item placement tables)
 - [ ] Render NPCs (`VPEP.C00..01`), monsters (`VMON.C00..26, 99`), and items (`VOBJ.C00`) on the map with directional animation
-- [ ] Implement tile collision, building/hut entry transitions between layers `C00` / `C01` / `C02`, and day/night cycle (`VDAY.C00..03`)
+- [ ] Day/night cycle (`VDAY.C00..03`) and directional player sprite facing
 
 ## Phase 3 — Core Gameplay Loop
 
 - [ ] Character selection flow (Vartak, Jak, Dekker) and HUD status gauges (`VBOT.C00` bottle meter, inventory, examine, use)
 - [ ] Dialogue & message decoder for `MSG.C00` (UI strings) and `MSG.001` (NPC conversations)
+- [ ] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`)
 - [ ] Real-time / action-RPG combat, melee/ranged projectiles (`VMIS.C00`), explosions (`VEXP.C00`), and enemy AI
 - [ ] Save/load compatibility with original `GAM.00x` save slots
 
-## Phase 4 — Audio, Cutscenes & Polish
+## Phase 4 — Audio, Cutscenes & Beta Release
 
 - [ ] Full intro, credits, and ending sequences (`INTRO.CON`, `INTRO.SHP`, `CREDITS.SHP`, `END.SHP`)
 - [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
-- [ ] Linux AppImage and portable Windows x64 release testing
+- [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
 - [ ] Optional quality-of-life improvements (key remapping, controller support, optional automap)

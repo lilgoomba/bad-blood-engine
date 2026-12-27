@@ -5,9 +5,10 @@
 
 use bb_assets::font::Font8x8;
 use bb_assets::gamedir::GameDir;
-use bb_assets::map::WorldMap;
+use bb_assets::map::{terrain, WorldMap};
 use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
+use bb_assets::world::{try_step, BuildingData, Direction, InitialState, PlayerPos, StepOutcome};
 use std::path::Path;
 
 fn game_dir() -> Option<GameDir> {
@@ -57,4 +58,92 @@ fn decodes_all_three_world_maps() {
         assert_eq!(map.tiles.len(), 1280 * 16);
         assert_eq!(map.cells.len(), 1280 * 64);
     }
+}
+
+#[test]
+fn collision_building_exit_and_layer_transitions() {
+    let Some(dir) = game_dir() else { return };
+    let maps = [WorldMap::load(&dir, 0).unwrap(), WorldMap::load(&dir, 1).unwrap(), WorldMap::load(&dir, 2).unwrap()];
+    let buildings = BuildingData::load(&dir).unwrap();
+    assert!(buildings.entrances.len() >= 100);
+    assert!(buildings.hut(4).is_some());
+    assert!(buildings.hut(27).is_some());
+    assert!(buildings.hut(46).is_some());
+
+    // Original starting state from GAM.099: C00, cell (777, 390), inside Hut #4
+    let start = InitialState::load_or_default(&dir);
+    assert_eq!((start.map_layer, start.cell_x, start.cell_y, start.building_id), (0, 777, 390, Some(4)));
+
+    // Walking East inside Hut #4 must hit the solid east wall (TYPE & 0x0001)
+    let mut pos = PlayerPos::from(start);
+    let mut hit_wall = false;
+    for _ in 0..10 {
+        if let StepOutcome::Blocked { flags, .. } = try_step(&mut pos, Direction::East, &maps, &buildings) {
+            assert_ne!(flags & terrain::SOLID, 0);
+            hit_wall = true;
+            break;
+        }
+    }
+    assert!(hit_wall, "expected to collide with Hut #4 east wall");
+
+    // Walking South from starting position (777, 390) exits Hut #4 through its TYPE & 0x0010 doorway
+    let mut pos = PlayerPos::from(start);
+    let mut exited = false;
+    for _ in 0..10 {
+        if try_step(&mut pos, Direction::South, &maps, &buildings) == StepOutcome::ExitedBuilding {
+            exited = true;
+            break;
+        }
+    }
+    assert!(exited, "expected to exit Hut #4 through south doorway");
+    assert_eq!(pos.building_id, None);
+
+    // Layer transition C00 -> C01 (walking North into portal zone [76..82, 619..622))
+    let mut pos = PlayerPos { layer: 0, cell_x: 78, cell_y: 623, building_id: None, floor: 0 };
+    let mut entered_c01 = false;
+    for _ in 0..4 {
+        if let StepOutcome::TransitionedLayer(p) = try_step(&mut pos, Direction::North, &maps, &buildings) {
+            assert_eq!(p.dst_layer, 1);
+            assert_eq!((pos.layer, pos.cell_x, pos.cell_y), (1, 125, 233));
+            entered_c01 = true;
+            break;
+        }
+    }
+    assert!(entered_c01, "expected C00 -> C01 transition");
+
+    // Layer transition C01 -> C00 (walking South from (125, 233) into portal zone [119..131, 235..240))
+    let mut returned_c00 = false;
+    for _ in 0..4 {
+        if let StepOutcome::TransitionedLayer(p) = try_step(&mut pos, Direction::South, &maps, &buildings) {
+            assert_eq!(p.dst_layer, 0);
+            assert_eq!((pos.layer, pos.cell_x, pos.cell_y), (0, 77, 623));
+            returned_c00 = true;
+            break;
+        }
+    }
+    assert!(returned_c00, "expected C01 -> C00 transition");
+
+    // Layer transition C00 Hut #27 -> C02 -> C00 Hut #27
+    let mut pos = PlayerPos { layer: 0, cell_x: 929, cell_y: 874, building_id: Some(27), floor: 0 };
+    let mut entered_c02 = false;
+    for _ in 0..5 {
+        if let StepOutcome::TransitionedLayer(p) = try_step(&mut pos, Direction::West, &maps, &buildings) {
+            assert_eq!(p.dst_layer, 2);
+            assert_eq!((pos.layer, pos.cell_x, pos.cell_y, pos.building_id), (2, 983, 942, None));
+            entered_c02 = true;
+            break;
+        }
+    }
+    assert!(entered_c02, "expected C00 Hut #27 -> C02 transition");
+
+    let mut returned_hut27 = false;
+    for _ in 0..5 {
+        if let StepOutcome::TransitionedLayer(p) = try_step(&mut pos, Direction::West, &maps, &buildings) {
+            assert_eq!(p.dst_layer, 0);
+            assert_eq!((pos.layer, pos.cell_x, pos.cell_y, pos.building_id), (0, 929, 877, Some(27)));
+            returned_hut27 = true;
+            break;
+        }
+    }
+    assert!(returned_hut27, "expected C02 -> C00 Hut #27 transition");
 }
