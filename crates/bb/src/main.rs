@@ -175,16 +175,7 @@ impl Assets {
             dir.read_file("VPC.C01").ok().and_then(|d| ShapeTable::from_lzw(&d).ok()),
             dir.read_file("VPC.C02").ok().and_then(|d| ShapeTable::from_lzw(&d).ok()),
         ];
-        Ok(Self {
-            vpal,
-            tpal,
-            font,
-            maps,
-            title0,
-            title1,
-            tv_title,
-            pcs,
-        })
+        Ok(Self { vpal, tpal, font, maps, title0, title1, tv_title, pcs })
     }
 }
 
@@ -225,18 +216,14 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                     rgb[i * 3 + 1] = col[1];
                     rgb[i * 3 + 2] = col[2];
                 }
-                assets
-                    .font
-                    .draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 52, 186, "PRESS ENTER TO EXPLORE", [255, 232, 96], Some([0, 0, 0]));
+                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 52, 186, "PRESS ENTER TO EXPLORE", [255, 232, 96], Some([0, 0, 0]));
             } else {
                 let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
             }
         }
         Mode::TvTitle => {
             let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
-            assets
-                .font
-                .draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 26, 126, "PRESS ENTER TO EXPLORE", [255, 232, 96], Some([0, 0, 0]));
+            assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 26, 126, "PRESS ENTER TO EXPLORE", [255, 232, 96], Some([0, 0, 0]));
         }
         Mode::World => {
             let map = &assets.maps[state.map_layer];
@@ -248,7 +235,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 let top = state.cam_y - (TV_H as i32 / 2);
                 map.render_viewport_rgb(&assets.vpal, left, top, rgb, SCREEN_W, SCREEN_H, TV_X, TV_Y, TV_W, TV_H);
                 if let Some(pc_tbl) = &assets.pcs[state.char_idx] {
-                    let shape_idx = state.step_frame % pc_tbl.len().min(4).max(1);
+                    let shape_idx = state.step_frame % pc_tbl.len().clamp(1, 4);
                     let _ = pc_tbl.blit_rgb(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, (TV_X + TV_W / 2) as i32, (TV_Y + TV_H / 2) as i32);
                 }
                 let info = format!("{} ({},{})", CHAR_NAMES[state.char_idx], state.cam_x / 32, state.cam_y / 32);
@@ -259,7 +246,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 let top = state.cam_y - (SCREEN_H as i32 / 2);
                 map.render_viewport_rgb(&assets.vpal, left, top, rgb, SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H);
                 if let Some(pc_tbl) = &assets.pcs[state.char_idx] {
-                    let shape_idx = state.step_frame % pc_tbl.len().min(4).max(1);
+                    let shape_idx = state.step_frame % pc_tbl.len().clamp(1, 4);
                     let _ = pc_tbl.blit_rgb(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, (SCREEN_W / 2) as i32, (SCREEN_H / 2) as i32);
                 }
             }
@@ -337,18 +324,11 @@ fn run() -> Result<(), String> {
     let video = sdl.video().map_err(|e| format!("SDL2 video failed: {e}"))?;
     let win_w = (SCREEN_W * cli.scale) as u32;
     let win_h = (SCREEN_H * cli.scale) as u32;
-    let window = video
-        .window("Bad Blood Engine", win_w, win_h)
-        .position_centered()
-        .resizable()
-        .build()
-        .map_err(|e| format!("window creation failed: {e}"))?;
+    let window = video.window("Bad Blood Engine", win_w, win_h).position_centered().resizable().build().map_err(|e| format!("window creation failed: {e}"))?;
     let mut canvas = window.into_canvas().accelerated().present_vsync().build().map_err(|e| format!("canvas creation failed: {e}"))?;
     canvas.set_logical_size(SCREEN_W as u32, SCREEN_H as u32).map_err(|e| format!("logical size failed: {e}"))?;
     let creator = canvas.texture_creator();
-    let mut tex = creator
-        .create_texture_streaming(PixelFormatEnum::RGB24, SCREEN_W as u32, SCREEN_H as u32)
-        .map_err(|e| format!("texture creation failed: {e}"))?;
+    let mut tex = creator.create_texture_streaming(PixelFormatEnum::RGB24, SCREEN_W as u32, SCREEN_H as u32).map_err(|e| format!("texture creation failed: {e}"))?;
 
     let mut events = sdl.event_pump().map_err(|e| format!("event pump failed: {e}"))?;
     let mut last_anim = Instant::now();

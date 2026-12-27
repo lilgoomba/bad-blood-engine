@@ -6,16 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Core files required to render the title screen and game worlds.
-pub const REQUIRED_FILES: &[&str] = &[
-    "VPAL.C00",
-    "VCELL.C00",
-    "TIL.C00",
-    "BLX.C00",
-    "MAP.C00",
-    "TYPE.C00",
-    "VBBB.C00",
-    "FON.C00",
-];
+pub const REQUIRED_FILES: &[&str] = &["VPAL.C00", "VCELL.C00", "TIL.C00", "BLX.C00", "MAP.C00", "TYPE.C00", "VBBB.C00", "FON.C00"];
 
 /// A validated Bad Blood DOS installation directory with case-insensitive lookup.
 #[derive(Clone, Debug)]
@@ -41,10 +32,7 @@ impl GameDir {
         let dir = Self { root, entries };
         for &req in REQUIRED_FILES {
             if !dir.has_file(req) {
-                return Err(AssetError::MissingFile {
-                    name: req.to_string(),
-                    searched: vec![dir.root.display().to_string()],
-                });
+                return Err(AssetError::MissingFile { name: req.to_string(), searched: vec![dir.root.display().to_string()] });
             }
         }
         Ok(dir)
@@ -85,10 +73,7 @@ impl GameDir {
             }
         }
 
-        Err(AssetError::MissingFile {
-            name: "Bad Blood DOS game files (pass --game-dir <path> or set BB_GAME_DIR)".into(),
-            searched,
-        })
+        Err(AssetError::MissingFile { name: "Bad Blood DOS game files (pass --game-dir <path> or set BB_GAME_DIR)".into(), searched })
     }
 
     pub fn root(&self) -> &Path {
@@ -100,13 +85,7 @@ impl GameDir {
     }
 
     pub fn path_of(&self, name: &str) -> Result<&Path> {
-        self.entries
-            .get(&name.to_ascii_uppercase())
-            .map(PathBuf::as_path)
-            .ok_or_else(|| AssetError::MissingFile {
-                name: name.to_string(),
-                searched: vec![self.root.display().to_string()],
-            })
+        self.entries.get(&name.to_ascii_uppercase()).map(PathBuf::as_path).ok_or_else(|| AssetError::MissingFile { name: name.to_string(), searched: vec![self.root.display().to_string()] })
     }
 
     pub fn read_file(&self, name: &str) -> Result<Vec<u8>> {

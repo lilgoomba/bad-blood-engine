@@ -58,14 +58,7 @@ impl WorldMap {
             return Err(AssetError::InvalidFormat(format!("VCELL.{ext} too short: {} bytes", vcell_raw.len())));
         }
 
-        Ok(Self {
-            layer,
-            map_blocks,
-            blocks,
-            tiles,
-            cells: vcell_raw,
-            tile_types,
-        })
+        Ok(Self { layer, map_blocks, blocks, tiles, cells: vcell_raw, tile_types })
     }
 
     #[inline]
@@ -82,7 +75,11 @@ impl WorldMap {
         let ltx = tx & 3;
         let lty = ty & 3;
         let tile = self.blocks[blk * 16 + lty * 4 + ltx];
-        if (tile as usize) < NUM_TILES { Some(tile) } else { None }
+        if (tile as usize) < NUM_TILES {
+            Some(tile)
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -108,19 +105,7 @@ impl WorldMap {
 
     /// Renders a world viewport rectangle starting at world pixel (cam_x, cam_y)
     /// into an RGB24 buffer at (dst_x, dst_y, view_w, view_h).
-    pub fn render_viewport_rgb(
-        &self,
-        pal: &Palette,
-        cam_x: i32,
-        cam_y: i32,
-        dst: &mut [u8],
-        dst_w: usize,
-        dst_h: usize,
-        dst_x: usize,
-        dst_y: usize,
-        view_w: usize,
-        view_h: usize,
-    ) {
+    pub fn render_viewport_rgb(&self, pal: &Palette, cam_x: i32, cam_y: i32, dst: &mut [u8], dst_w: usize, dst_h: usize, dst_x: usize, dst_y: usize, view_w: usize, view_h: usize) {
         let max_y = view_h.min(dst_h.saturating_sub(dst_y));
         let max_x = view_w.min(dst_w.saturating_sub(dst_x));
         for vy in 0..max_y {

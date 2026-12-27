@@ -44,11 +44,7 @@ fn run() -> Result<(), String> {
 
     let dir = GameDir::discover(game_dir.as_deref()).map_err(|e| e.to_string())?;
     let pal = Palette::from_lzw(&dir.read_file("VPAL.C00").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let maps = [
-        WorldMap::load(&dir, 0).map_err(|e| e.to_string())?,
-        WorldMap::load(&dir, 1).map_err(|e| e.to_string())?,
-        WorldMap::load(&dir, 2).map_err(|e| e.to_string())?,
-    ];
+    let maps = [WorldMap::load(&dir, 0).map_err(|e| e.to_string())?, WorldMap::load(&dir, 1).map_err(|e| e.to_string())?, WorldMap::load(&dir, 2).map_err(|e| e.to_string())?];
     let mut cur = (layer as usize).min(2);
     let mut rgb = vec![0u8; VIEW_W * VIEW_H * 3];
 

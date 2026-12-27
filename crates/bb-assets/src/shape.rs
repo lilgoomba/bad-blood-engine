@@ -64,10 +64,7 @@ impl ShapeTable {
 
     /// Decodes a single shape by index into its own bounding buffer.
     pub fn decode(&self, index: usize) -> Result<Shape> {
-        let off = *self
-            .offsets
-            .get(index)
-            .ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
+        let off = *self.offsets.get(index).ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
 
         let x2 = i16::from_le_bytes([self.raw[off], self.raw[off + 1]]);
         let x1 = i16::from_le_bytes([self.raw[off + 2], self.raw[off + 3]]);
@@ -91,22 +88,12 @@ impl ShapeTable {
             }
         })?;
 
-        Ok(Shape {
-            width: w,
-            height: h,
-            origin_x: x1,
-            origin_y: y1,
-            pixels,
-            opaque,
-        })
+        Ok(Shape { width: w, height: h, origin_x: x1, origin_y: y1, pixels, opaque })
     }
 
     /// Blits a shape directly onto an indexed framebuffer at anchor (anchor_x, anchor_y).
     pub fn blit_onto(&self, index: usize, dst: &mut [u8], dst_w: usize, dst_h: usize, anchor_x: i32, anchor_y: i32) -> Result<()> {
-        let off = *self
-            .offsets
-            .get(index)
-            .ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
+        let off = *self.offsets.get(index).ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
 
         self.decode_spans(off + 8, anchor_x, anchor_y, |x, y, color| {
             if x >= 0 && y >= 0 && (x as usize) < dst_w && (y as usize) < dst_h {
@@ -116,20 +103,8 @@ impl ShapeTable {
     }
 
     /// Blits a shape directly onto an RGB24 framebuffer using the given palette.
-    pub fn blit_rgb(
-        &self,
-        index: usize,
-        pal: &crate::palette::Palette,
-        dst: &mut [u8],
-        dst_w: usize,
-        dst_h: usize,
-        anchor_x: i32,
-        anchor_y: i32,
-    ) -> Result<()> {
-        let off = *self
-            .offsets
-            .get(index)
-            .ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
+    pub fn blit_rgb(&self, index: usize, pal: &crate::palette::Palette, dst: &mut [u8], dst_w: usize, dst_h: usize, anchor_x: i32, anchor_y: i32) -> Result<()> {
+        let off = *self.offsets.get(index).ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
 
         self.decode_spans(off + 8, anchor_x, anchor_y, |x, y, color| {
             if x >= 0 && y >= 0 && (x as usize) < dst_w && (y as usize) < dst_h {
