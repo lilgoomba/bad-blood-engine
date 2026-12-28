@@ -33,6 +33,7 @@ const LAYER_NAMES: [&str; 3] = ["OVERWORLD (C00)", "CRATER (C01)", "UNDERGROUND 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Title,
+    StoryIntro,
     CharSelect,
     TvTitle,
     World,
@@ -111,6 +112,7 @@ struct Cli {
     walk_script: Option<String>,
     screenshot: Option<PathBuf>,
     intro_ms: Option<u32>,
+    story_page: usize,
     scale: usize,
     show_version: bool,
     show_help: bool,
@@ -138,6 +140,7 @@ impl Default for Cli {
             walk_script: None,
             screenshot: None,
             intro_ms: None,
+            story_page: 0,
             scale: 3,
             show_version: false,
             show_help: false,
@@ -161,13 +164,14 @@ fn parse_cli() -> Result<Cli, String> {
                 cli.save_dir = Some(PathBuf::from(p));
             }
             "--mode" => {
-                let m = args.next().ok_or("--mode requires title|charselect|tv|world")?;
+                let m = args.next().ok_or("--mode requires title|story-intro|charselect|tv|world")?;
                 cli.mode = match m.as_str() {
                     "title" => Mode::Title,
+                    "story-intro" | "story" => Mode::StoryIntro,
                     "charselect" | "char" => Mode::CharSelect,
                     "tv" => Mode::TvTitle,
                     "world" => Mode::World,
-                    _ => return Err(format!("unknown --mode '{m}' (expected title, charselect, tv, or world)")),
+                    _ => return Err(format!("unknown --mode '{m}' (expected title, story-intro, charselect, tv, or world)")),
                 };
             }
             "--panel" => {
@@ -259,6 +263,10 @@ fn parse_cli() -> Result<Cli, String> {
                 let v = args.next().ok_or("--intro-ms requires milliseconds")?;
                 cli.intro_ms = Some(v.parse().map_err(|_| "invalid --intro-ms")?);
             }
+            "--story-page" => {
+                let v = args.next().ok_or("--story-page requires a page index")?;
+                cli.story_page = v.parse().map_err(|_| "invalid --story-page")?;
+            }
             "--screenshot" => {
                 let p = args.next().ok_or("--screenshot requires a PNG path")?;
                 cli.screenshot = Some(PathBuf::from(p));
@@ -283,7 +291,7 @@ fn print_help() {
     println!("USAGE: bb [OPTIONS]");
     println!("  --game-dir <PATH>            Path to Bad Blood DOS folder (or set BB_GAME_DIR)");
     println!("  --save-dir <PATH>            Directory for writable GAM.00x saves (default: XDG data dir)");
-    println!("  --mode title|charselect|tv|world  Initial view mode (default: title)");
+    println!("  --mode title|story-intro|charselect|tv|world  Initial view mode (default: title)");
     println!("  --panel talk|inventory|examine|use|options  Open HUD panel immediately");
     println!("  --save 0|1|2|99              GAM slot to load (default: 99 new game)");
     println!("  --map 0|1|2                  Override starting map layer");
@@ -299,7 +307,11 @@ fn print_help() {
     println!("  --debug                      Enable debug overlay (off by default)");
     println!("  --free-cam                   Start in debug free-camera mode (no collision)");
     println!("  --walk STEPS                 Run comma-separated steps (e.g. 's5,e3') before render");
-    println!("  --screenshot OUT.png         Render one frame headless to PNG and exit");
+    println!(
+        "  --story-page N                 Story-intro page to show (0..28) with --mode story-intro
+  --intro-ms N                   Freeze the attract sequence, or the story fire animation, at N ms
+  --screenshot OUT.png         Render one frame headless to PNG and exit"
+    );
     println!("  --scale 1..6                 Window/screenshot integer scale (default: 3)");
     println!("  -V, --version                Print version and exit");
     println!("  -h, --help                   Print this help and exit");
@@ -349,6 +361,7 @@ struct Assets {
     credits: Option<ShapeTable>,
     intro_font: Option<bb_assets::font::IntroFont>,
     char_select_prompt: Vec<u8>,
+    story_text: bb_assets::story::StoryText,
     tv_title: ShapeTable,
     vbot: Option<ShapeTable>,
     vwin: Option<VWinTiles>,
@@ -381,7 +394,9 @@ impl Assets {
         let credits1 = dir.read_file("CREDITS1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let credits = dir.read_file("CREDITS.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let intro_font = dir.read_file("BADBLOOD.SET").ok().and_then(|b| bb_assets::font::IntroFont::parse(b).ok());
-        let char_select_prompt = dir.read_file("BADB.EXE").ok().map(|b| extract_char_select_prompt(&b)).unwrap_or_default();
+        let badb = dir.read_file("BADB.EXE").ok();
+        let char_select_prompt = badb.as_deref().map(extract_char_select_prompt).unwrap_or_default();
+        let story_text = badb.as_deref().map(bb_assets::story::StoryText::from_badb).unwrap_or_default();
         let tv_title = ShapeTable::from_lzw(&dir.read_file("VBBB.C00")?)?;
         let vbot = dir.read_file("VBOT.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let vwin = VWinTiles::load(dir).ok();
@@ -425,6 +440,7 @@ impl Assets {
             credits,
             intro_font,
             char_select_prompt,
+            story_text,
             tv_title,
             vbot,
             vwin,
@@ -559,6 +575,12 @@ struct State {
     title_tick: usize,
     intro_started: Instant,
     intro_ms_override: Option<u32>,
+    /// Current page of the story intro (0..28).
+    story_page: usize,
+    story_started: Instant,
+    /// Time spent on each completed story page, used to replay accumulated fire.
+    story_dwells: Vec<u32>,
+    story_page_started: Instant,
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
     debug_until: Instant,
@@ -2322,6 +2344,18 @@ fn render_frame(assets: &Assets, state: &State, game_dir: &GameDir, rgb: &mut [u
                 render_active_panel(assets, state, game_dir, rgb);
             }
         }
+        Mode::StoryIntro => {
+            let story_assets =
+                intro::StoryAssets { intro: assets.intro.as_ref(), credits1: assets.credits1.as_ref(), intropal: &assets.intropal, font: assets.intro_font.as_ref(), text: &assets.story_text };
+            let mut playback = intro::StoryPlayback::new();
+            if let Some(ms) = state.intro_ms_override {
+                playback.sync(&story_assets, state.story_page, ms, true);
+            } else {
+                let elapsed = state.story_page_started.elapsed().as_millis() as u32;
+                playback.sync_recorded(&story_assets, state.story_page, &state.story_dwells, elapsed);
+            }
+            playback.compose(&story_assets, state.story_page, rgb);
+        }
         Mode::CharSelect => {
             ui::render_char_select(rgb, assets.credits1.as_ref(), assets.intro.as_ref(), &assets.intropal, assets.intro_font.as_ref(), &assets.char_select_prompt, state.char_select_cursor);
         }
@@ -2820,6 +2854,10 @@ fn run() -> Result<(), String> {
         title_tick: 0,
         intro_started: Instant::now(),
         intro_ms_override: cli.intro_ms,
+        story_page: cli.story_page.min(intro::STORY_PAGE_COUNT - 1),
+        story_started: Instant::now(),
+        story_dwells: Vec::new(),
+        story_page_started: Instant::now(),
         debug_msg: String::new(),
         debug_until: Instant::now(),
         should_quit: false,
@@ -2944,6 +2982,7 @@ fn run() -> Result<(), String> {
             SCREEN_H * cli.scale,
             match state.mode {
                 Mode::Title => "title",
+                Mode::StoryIntro => "story-intro",
                 Mode::CharSelect => "charselect",
                 Mode::TvTitle => "tv",
                 Mode::World => "world",
@@ -2991,8 +3030,11 @@ fn run() -> Result<(), String> {
                                 Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
                                     let elapsed = state.intro_started.elapsed().as_millis() as u32;
                                     if intro::on_menu(elapsed) {
-                                        state.char_select_cursor = state.char_idx;
-                                        state.mode = Mode::CharSelect;
+                                        state.story_page = 0;
+                                        state.story_started = Instant::now();
+                                        state.story_page_started = Instant::now();
+                                        state.story_dwells.clear();
+                                        state.mode = Mode::StoryIntro;
                                     } else {
                                         state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
                                     }
@@ -3012,6 +3054,19 @@ fn run() -> Result<(), String> {
                                     }
                                 }
                             }
+                        }
+                    }
+                    Mode::StoryIntro => {
+                        // DOS advances one page on any key, including Esc, Enter and Space.
+                        let _ = kc;
+                        let dwell = state.story_page_started.elapsed().as_millis() as u32;
+                        state.story_dwells.push(dwell);
+                        if state.story_page + 1 >= intro::story_page_count() {
+                            state.char_select_cursor = state.char_idx;
+                            state.mode = Mode::CharSelect;
+                        } else {
+                            state.story_page += 1;
+                            state.story_page_started = Instant::now();
                         }
                     }
                     Mode::TvTitle => match kc {

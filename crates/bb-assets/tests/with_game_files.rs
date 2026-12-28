@@ -458,3 +458,28 @@ fn save_load_round_trip_and_store_fallback() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn decodes_story_intro_assets() {
+    let Some(dir) = game_dir() else { return };
+
+    let manifest = bb_assets::story::parse_intro_con(&dir.read_file("INTRO.CON").unwrap());
+    let intro = manifest.iter().find(|e| e.name == "intro").expect("INTRO.CON lists intro");
+    assert_eq!(intro.shapes, 42);
+    assert!(manifest.iter().any(|e| e.name == "credits1"));
+
+    let shapes = ShapeTable::from_lzw(&dir.read_file("INTRO.SHP").unwrap()).unwrap();
+    assert_eq!(shapes.len(), 42);
+    let panel = shapes.decode(0).unwrap();
+    assert_eq!((panel.width, panel.height), (239, 88));
+    let lineup = shapes.decode(28).unwrap();
+    assert_eq!((lineup.width, lineup.height), (239, 88));
+
+    let pal = Palette::from_iff_pbm(&dir.read_file("INTROPAL.VGA").unwrap()).unwrap();
+    assert_eq!(pal.rgb.len(), 256);
+
+    let text = bb_assets::story::StoryText::from_badb(&dir.read_file("BADB.EXE").unwrap());
+    assert_eq!(text.paragraphs.len(), bb_assets::story::STORY_PARAGRAPHS + 1);
+    assert!(!text.paragraph(0).is_empty());
+    assert!(!text.paragraph(29).is_empty());
+}

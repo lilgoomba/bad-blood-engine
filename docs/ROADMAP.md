@@ -51,7 +51,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 
 ## Phase 4 — Audio, Cutscenes & Beta Release
 
-- [x] `BADB.EXE` attract sequence through the Begin/Continue menu (Origin logo, farm, sunset and explosion, title logo, desert credits, menu), compared with DOSBox. Ending sequence (`END.SHP`) and the story intro (`INTRO.SHP` / `INTRO.CON`) are not implemented.
+- [x] `BADB.EXE` attract sequence through the Begin/Continue menu (Origin logo, farm, sunset and explosion, title logo, desert credits, menu), compared with DOSBox. Story intro (`INTRO.SHP`, narration from `BADB.EXE`) plays after Begin game and before character select (0.1.0-alpha.16). Ending sequence (`END.SHP`) is not implemented.
 - [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
 - [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
 - [x] Optional quality-of-life: frameless "full-view + HUD" mode removing the Populux TV frame (`H` / `--full-view`), added in 0.1.0-alpha.12

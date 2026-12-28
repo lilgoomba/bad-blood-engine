@@ -150,7 +150,9 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
   - `DS:0x612a` (9 far pointers): Talk menu option labels.
   - Per-NPC tables indexed by `npc_id` (`0..77`): `DS:0x4c17` (mission/news message IDs), `DS:0x4d4f` (chitchat/greeting message IDs), `DS:0x4deb` (start index into parallel topic `DS:0x52eb`, response message ID `DS:0x5435`, learned topic `DS:0x557f`, next-link `DS:0x56c9`, and story event `DS:0x5813`).
 - **`GEN.000`**: Monster encounter/spawn table (see Section 6b). **`THG.DAT`**: Unreferenced release artifact.
-- **`INTRO.CON`**, **`ALL.CON`**: Plaintext asset manifest / cutscene sequencing scripts.
+- **INTRO.CON**: Plaintext shape-file manifest, not the story script. Each entry is four lines: filename, a flag, a shape count, and =name. A * separates groups. It lists title0.shp (8), title1.shp (10), credits.shp (10), credits1.shp (1), intro.shp (42), and end.shp (32).
+- **Story intro**: The cutscene after 1. Begin game is sequenced by BADB.EXE, not by INTRO.CON. Narration is stored in BADB.EXE immediately after the intro.shp filename as NUL-terminated fragments. A paragraph ends at %P. The engine loads 30 paragraphs at runtime: the narration through the character-selection prompt. Pictures come from INTRO.SHP (42 shapes) over the CREDITS1.SHP desert backdrop, using INTROPAL.VGA. The panel is anchored at (41, 10) or (41, 100). Text uses BADBLOOD.SET, palette index 72, left edge 8, right edge 311, starting at y=100 or y=8. Fire animation frames are overlays (INTRO.SHP 1-8, later 17-24) drawn about every 500 ms while waiting for a key, and earlier frames stay until an opaque panel redraw covers them. Any key, including Esc, Enter, and Space, advances one page. After the last narration page the existing character-select screen is shown.
+- **ALL.CON**: Plaintext asset manifest.
 - **Executables**: `BADBLOOD.EXE` (Microsoft C launcher), `BADB.EXE` (Borland Turbo C title/intro/credits), `GAME.EXE` (Borland Turbo C main game).
 
 

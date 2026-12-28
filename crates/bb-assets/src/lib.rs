@@ -15,6 +15,7 @@ pub mod map;
 pub mod msg;
 pub mod palette;
 pub mod shape;
+pub mod story;
 pub mod world;
 
 use std::fmt;

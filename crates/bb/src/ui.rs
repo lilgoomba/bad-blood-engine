@@ -320,10 +320,16 @@ const PROMPT_RIGHT: i32 = 311;
 const PROMPT_TOP: i32 = 100;
 
 fn draw_intro_prompt(rgb: &mut [u8], font: &IntroFont, text: &[u8], color: [u8; 3]) {
+    draw_intro_paragraph(rgb, font, text, color, PROMPT_TOP);
+}
+
+/// Draws one justified `BADB.EXE` paragraph starting at `top` and returns the
+/// y coordinate of the next free text line.
+pub fn draw_intro_paragraph(rgb: &mut [u8], font: &IntroFont, text: &[u8], color: [u8; 3], top: i32) -> i32 {
     let height = font.height as i32;
     let mut pos = 0usize;
     let mut x = PROMPT_LEFT;
-    let mut y = PROMPT_TOP;
+    let mut y = top;
     while pos < text.len() {
         let start = pos;
         let mut si = pos;
@@ -387,6 +393,7 @@ fn draw_intro_prompt(rgb: &mut [u8], font: &IntroFont, text: &[u8], color: [u8; 
             break;
         }
     }
+    y
 }
 
 fn blit_intro_glyph(rgb: &mut [u8], font: &IntroFont, ch: u8, x: i32, y: i32, color: [u8; 3]) {
