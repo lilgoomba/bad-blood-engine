@@ -21,7 +21,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use ui::{CHAR_SELECT_ORDER, SCREEN_H, SCREEN_W, TV_H, TV_W, TV_X, TV_Y};
+use ui::{ViewLayout, CHAR_SELECT_ORDER, SCREEN_H, SCREEN_W};
 
 const CHAR_NAMES: [&str; 3] = ["Dekker", "Varigg", "Jakka"];
 const LAYER_NAMES: [&str; 3] = ["OVERWORLD (C00)", "CRATER (C01)", "UNDERGROUND (C02)"];
@@ -92,6 +92,7 @@ struct Cli {
     hp_override: Option<i32>,
     startup_panel: Option<StartupPanel>,
     no_hud: bool,
+    full_view: bool,
     debug_overlay: bool,
     free_cam: bool,
     walk_script: Option<String>,
@@ -116,6 +117,7 @@ impl Default for Cli {
             hp_override: None,
             startup_panel: None,
             no_hud: false,
+            full_view: false,
             debug_overlay: false,
             free_cam: false,
             walk_script: None,
@@ -223,6 +225,7 @@ fn parse_cli() -> Result<Cli, String> {
                 }
             }
             "--no-hud" => cli.no_hud = true,
+            "--full-view" => cli.full_view = true,
             "--debug" => cli.debug_overlay = true,
             "--free-cam" => cli.free_cam = true,
             "--walk" => {
@@ -266,7 +269,8 @@ fn print_help() {
     println!("  --cell CX,CY                 Override starting cell coordinate (0..1023)");
     println!("  --pos X,Y                    Override starting world pixel coordinate (0..8191)");
     println!("  --building ID|none           Override starting building/hut interior");
-    println!("  --no-hud                     Start in full-screen map view without TV bezel");
+    println!("  --full-view                  Start in the optional frameless full-view + HUD mode");
+    println!("  --no-hud                     Start in the debug full-screen map view without TV bezel or HUD");
     println!("  --debug                      Enable debug overlay (off by default)");
     println!("  --free-cam                   Start in debug free-camera mode (no collision)");
     println!("  --walk STEPS                 Run comma-separated steps (e.g. 's5,e3') before render");
@@ -288,7 +292,7 @@ fn print_help() {
     println!("  F              Toggle debug free-camera mode");
     println!("  1 / 2 / 3      Jump to Overworld / Crater / Underground");
     println!("  C              Cycle character sprite (Vartak / Jak / Dekker)");
-    println!("  H              Toggle Populux TV bezel HUD vs full-screen map");
+    println!("  H              Toggle classic Populux TV frame vs frameless full-view + HUD");
     println!("  F1             Return to Character Select / Title");
     println!("  ESC            Close panel / Quit");
 }
@@ -449,7 +453,7 @@ struct State {
     char_select_cursor: usize,
     day_phase: DayPhase,
     phase_ticks_left: u32,
-    show_hud: bool,
+    view: ViewLayout,
     show_debug: bool,
     step_frame: usize,
     player_moving_ticks: u8,
@@ -1328,6 +1332,24 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
     }
 }
 
+/// Status lines for the frameless full-view HUD: character and time of day,
+/// plus the readied weapon when one has been readied with Use.
+fn full_view_hud_lines(state: &State, assets: &Assets) -> Vec<String> {
+    let mut lines = vec![format!("{}  {}", CHAR_NAMES[state.char_idx % CHAR_NAMES.len()], state.day_phase.label())];
+    if let Some(weapon) = state.equipped_weapon {
+        lines.push(state.item_display_name(weapon, false, assets));
+    }
+    lines
+}
+
+/// Compact HUD overlay for the frameless full-view mode: the original
+/// VBOT.C00 bottle in the bottom-right corner and a small status plate.
+fn render_full_view_hud(assets: &Assets, state: &State, rgb: &mut [u8]) {
+    ui::draw_full_hud_status(rgb, &assets.font, &full_view_hud_lines(state, assets));
+    let vday_idx = state.day_phase.vday_file_index(state.player.layer);
+    ui::draw_full_hud_bottle(rgb, &assets.tv_title, assets.vday[vday_idx].as_ref(), assets.vbot.as_ref(), &assets.vpal, &assets.dialogue, state.char_idx, state.hp);
+}
+
 fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
     let Some(vwin) = &assets.vwin else { return };
     match &state.panel {
@@ -1407,11 +1429,13 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 28, 78, "ENTER: SELECT HERO", [208, 224, 240], Some([0, 0, 0]));
         }
         Mode::World => {
-            let (vx, vy, vw, vh) = if state.show_hud { (TV_X, TV_Y, TV_W, TV_H) } else { (0, 0, SCREEN_W, SCREEN_H) };
-            let left = state.cam_x - (vw as i32) / 2;
-            let top = state.cam_y - (vh as i32) / 2;
+            let layout = state.view;
+            let (vx, vy, vw, vh) = layout.viewport();
+            let clamp = layout.clamps_camera();
+            let left = ui::view_origin(state.cam_x, vw, MAP_PIXELS as i32, clamp);
+            let top = ui::view_origin(state.cam_y, vh, MAP_PIXELS as i32, clamp);
 
-            if state.show_hud {
+            if layout == ViewLayout::Classic {
                 let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
                 let vday_idx = state.day_phase.vday_file_index(state.player.layer);
                 if let Some(vday) = &assets.vday[vday_idx] {
@@ -1426,6 +1450,10 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             let overlay = state.player.building_id.and_then(|id| assets.buildings.huts.get(id)).and_then(|o| o.as_ref()).map(|b| b.overlay(state.player.floor));
             map.render_viewport_with_overlay_rgb(&assets.vpal, left, top, overlay.as_ref(), rgb, SCREEN_W, SCREEN_H, vx, vy, vw, vh);
             render_world_entities(assets, state, rgb, left, top, vx, vy, vw, vh);
+
+            if layout == ViewLayout::FullViewHud {
+                render_full_view_hud(assets, state, rgb);
+            }
 
             render_active_panel(assets, state, rgb);
             if let ActivePanel::Talk(ts) = &state.panel {
@@ -1450,8 +1478,9 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 };
                 let label = format!("{} {} {}", LAYER_NAMES[state.player.layer as usize], state.day_phase.label(), mode_tag);
                 let coords = format!("CELL {},{}{bld_tag} HP:{}/{}", state.player.cell_x, state.player.cell_y, state.hp, state.max_hp);
-                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, vy as i32 + 2, &label, [255, 255, 192], Some([0, 0, 0]));
-                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, vy as i32 + 12, &coords, [192, 232, 255], Some([0, 0, 0]));
+                let debug_y = vy as i32 + 2 + if layout == ViewLayout::FullViewHud { 8 * full_view_hud_lines(state, assets).len() as i32 + 3 } else { 0 };
+                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, debug_y, &label, [255, 255, 192], Some([0, 0, 0]));
+                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, debug_y + 10, &coords, [192, 232, 255], Some([0, 0, 0]));
                 if !state.debug_msg.is_empty() && Instant::now() <= state.debug_until {
                     assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, (vy + vh) as i32 - 10, &state.debug_msg, [255, 200, 128], Some([0, 0, 0]));
                 }
@@ -1690,7 +1719,13 @@ fn run() -> Result<(), String> {
         char_select_cursor: start_char,
         day_phase: start_phase,
         phase_ticks_left: PHASE_TICKS_PER_CYCLE,
-        show_hud: !cli.no_hud,
+        view: if cli.no_hud {
+            ViewLayout::Bare
+        } else if cli.full_view {
+            ViewLayout::FullViewHud
+        } else {
+            ViewLayout::Classic
+        },
         show_debug: cli.debug_overlay,
         step_frame: 0,
         player_moving_ticks: 0,
@@ -1890,7 +1925,10 @@ fn run() -> Result<(), String> {
                         _ => {}
                     },
                     Mode::World => {
-                        if !matches!(state.panel, ActivePanel::None) {
+                        if kc == Keycode::H {
+                            // Works while a window is open too; the panel stays as it is.
+                            state.view = state.view.toggled();
+                        } else if !matches!(state.panel, ActivePanel::None) {
                             handle_panel_key(kc, &mut state, &assets);
                         } else {
                             match kc {
@@ -1940,7 +1978,7 @@ fn run() -> Result<(), String> {
                                     state.char_idx = (state.char_idx + 1) % 3;
                                     state.set_debug(CHAR_NAMES[state.char_idx], 2);
                                 }
-                                Keycode::H => state.show_hud = !state.show_hud,
+                                Keycode::H => state.view = state.view.toggled(),
                                 Keycode::F => {
                                     state.free_cam = !state.free_cam;
                                     if !state.free_cam {

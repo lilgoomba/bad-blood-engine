@@ -15,6 +15,56 @@ pub const TV_Y: usize = 16;
 pub const TV_W: usize = 198;
 pub const TV_H: usize = 118;
 
+/// Gameplay view layout. The classic Populux TV frame is the default; the other
+/// two layouts are optional and remove the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewLayout {
+    /// Original-style Populux TV frame with the bottle meter on the right.
+    Classic,
+    /// Optional QoL mode: no TV frame, the map fills the whole 320x200 screen,
+    /// and a compact HUD (bottle meter plus a small status plate) is overlaid.
+    FullViewHud,
+    /// Debug frameless view with no HUD at all (`--no-hud`).
+    Bare,
+}
+
+impl ViewLayout {
+    /// Destination rectangle `(x, y, w, h)` of the playable map viewport.
+    pub fn viewport(self) -> (usize, usize, usize, usize) {
+        match self {
+            ViewLayout::Classic => (TV_X, TV_Y, TV_W, TV_H),
+            ViewLayout::FullViewHud | ViewLayout::Bare => (0, 0, SCREEN_W, SCREEN_H),
+        }
+    }
+
+    /// `H` switches between the classic TV frame and the frameless full-view HUD.
+    /// From the debug bare view it returns to the classic frame.
+    pub fn toggled(self) -> ViewLayout {
+        match self {
+            ViewLayout::Classic => ViewLayout::FullViewHud,
+            ViewLayout::FullViewHud | ViewLayout::Bare => ViewLayout::Classic,
+        }
+    }
+
+    /// Frameless layouts keep the camera inside the map so the expanded view
+    /// never shows black bands past the map edge. The classic view keeps the
+    /// original centered camera.
+    pub fn clamps_camera(self) -> bool {
+        !matches!(self, ViewLayout::Classic)
+    }
+}
+
+/// Top-left world pixel of a viewport of `view` pixels that is centered on
+/// `center`, optionally clamped so it stays within `0..map_pixels`.
+pub fn view_origin(center: i32, view: usize, map_pixels: i32, clamp: bool) -> i32 {
+    let origin = center - (view as i32) / 2;
+    if clamp {
+        origin.clamp(0, (map_pixels - view as i32).max(0))
+    } else {
+        origin
+    }
+}
+
 /// Character selection order matching `BADB.EXE` left-to-right portrait layout:
 /// `(char_idx_in_vpc, pointing_hand_x)`.
 /// - Slot 0: Dekker (`VPC.C00`, `char_idx = 0`, max HP 25, hand x = 63)
@@ -28,6 +78,11 @@ pub const CHAR_SELECT_ORDER: [(usize, i32); 3] = [(0, 63), (2, 103), (1, 148)];
 /// `VBOT.C00` shape `0` (empty dark glass) covers `y = 89..=89 + empty_rows`
 /// and shape `1` (bright green liquid) covers `y = 90 + empty_rows..=184`.
 pub fn draw_vbot_meter(rgb: &mut [u8], vbot: &ShapeTable, pal: &Palette, dialogue: &DialogueDb, char_idx: usize, hp: i32) {
+    draw_vbot_meter_at(rgb, vbot, pal, dialogue, char_idx, hp, 0, 0);
+}
+
+/// Same bottle meter, shifted by `(dx, dy)` pixels from its classic position.
+pub fn draw_vbot_meter_at(rgb: &mut [u8], vbot: &ShapeTable, pal: &Palette, dialogue: &DialogueDb, char_idx: usize, hp: i32, dx: i32, dy: i32) {
     if vbot.len() < 2 {
         return;
     }
@@ -41,12 +96,119 @@ pub fn draw_vbot_meter(rgb: &mut [u8], vbot: &ShapeTable, pal: &Palette, dialogu
 
     if empty_rows > 0 {
         let h = (split_y.min(BOT_Y) - TOP_Y + 1).max(0);
-        let _ = vbot.blit_rgb_clipped(0, pal, rgb, SCREEN_W, SCREEN_H, ANCHOR_X, ANCHOR_Y, 0, TOP_Y, SCREEN_W as i32, h);
+        let _ = vbot.blit_rgb_clipped(0, pal, rgb, SCREEN_W, SCREEN_H, ANCHOR_X + dx, ANCHOR_Y + dy, 0, TOP_Y + dy, SCREEN_W as i32, h);
     }
     if split_y < BOT_Y {
         let y0 = (split_y + 1).max(TOP_Y);
         let h = (BOT_Y - y0 + 1).max(0);
-        let _ = vbot.blit_rgb_clipped(1, pal, rgb, SCREEN_W, SCREEN_H, ANCHOR_X, ANCHOR_Y, 0, y0, SCREEN_W as i32, h);
+        let _ = vbot.blit_rgb_clipped(1, pal, rgb, SCREEN_W, SCREEN_H, ANCHOR_X + dx, ANCHOR_Y + dy, 0, y0 + dy, SCREEN_W as i32, h);
+    }
+}
+
+/// Screen bounds of the health bottle artwork inside the Populux frame (`VBBB.C00`).
+const BOTTLE_TOP: i32 = 40;
+const BOTTLE_BOTTOM: i32 = 183;
+/// Where the bottle neck ends and the wide body (with its left outline) begins.
+const BOTTLE_SHOULDER: i32 = 89;
+
+fn is_light_outline(c: [u8; 3]) -> bool {
+    matches!(c, [255, 255, 255] | [211, 211, 227] | [183, 183, 207] | [135, 135, 175])
+}
+
+/// Horizontal span `(left, right)` of the bottle artwork on each screen row,
+/// derived at runtime from the frame image so the bottle can be lifted out of
+/// the Populux frame and drawn on its own in the frameless full-view HUD.
+fn bottle_row_spans(frame: &[u8]) -> Vec<(i32, i32, i32)> {
+    let px = |x: i32, y: i32| -> [u8; 3] {
+        let off = ((y as usize) * SCREEN_W + x as usize) * 3;
+        [frame[off], frame[off + 1], frame[off + 2]]
+    };
+    let mut spans = Vec::new();
+    let mut prev_left = 272;
+    for y in BOTTLE_TOP..=BOTTLE_BOTTOM {
+        let whites: Vec<i32> = (294..320).filter(|&x| px(x, y) == [255, 255, 255]).collect();
+        let right = match whites.iter().max() {
+            Some(&r) => r,
+            None if y >= 180 => 315,
+            None => continue,
+        };
+        let left = if y < 86 {
+            // Neck: the bottle starts just right of the black gap beside the button panel.
+            let mut x = right - 1;
+            while x > 268 && px(x, y) != [0, 0, 0] {
+                x -= 1;
+            }
+            if px(x, y) == [0, 0, 0] {
+                x + 1
+            } else {
+                prev_left
+            }
+        } else if y < BOTTLE_SHOULDER {
+            271
+        } else {
+            // Body: the left outline is the first light pixel from the left.
+            (268..280).find(|&x| is_light_outline(px(x, y))).unwrap_or(prev_left)
+        };
+        prev_left = left;
+        spans.push((y, left.min(right), right));
+    }
+    spans
+}
+
+/// Draws the health bottle for the frameless full-view HUD in the bottom-right
+/// corner: the bottle artwork from the Populux frame (`VBBB.C00`, with the
+/// current `VDAY` backdrop applied as in the classic view) masked to the bottle
+/// outline, then the `VBOT.C00` liquid meter on top.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_full_hud_bottle(rgb: &mut [u8], frame: &ShapeTable, vday: Option<&ShapeTable>, vbot: Option<&ShapeTable>, pal: &Palette, dialogue: &DialogueDb, char_idx: usize, hp: i32) {
+    // Shift from the classic bottle position into the bottom-right corner.
+    const DX: i32 = 2;
+    const DY: i32 = 12;
+    let mut base = vec![0u8; SCREEN_W * SCREEN_H * 3];
+    let _ = frame.blit_rgb(0, pal, &mut base, SCREEN_W, SCREEN_H, 0, 0);
+    let spans = bottle_row_spans(&base);
+    if let Some(vday) = vday {
+        let _ = vday.blit_rgb(0, pal, &mut base, SCREEN_W, SCREEN_H, 0, 0);
+    }
+    for (y, left, right) in spans {
+        let dy = y + DY;
+        if dy < 0 || dy >= SCREEN_H as i32 {
+            continue;
+        }
+        for x in left..=right {
+            let dx = x + DX;
+            if dx < 0 || dx >= SCREEN_W as i32 {
+                continue;
+            }
+            let src = ((y as usize) * SCREEN_W + x as usize) * 3;
+            let dst = ((dy as usize) * SCREEN_W + dx as usize) * 3;
+            rgb[dst..dst + 3].copy_from_slice(&base[src..src + 3]);
+        }
+    }
+    if let Some(vbot) = vbot {
+        draw_vbot_meter_at(rgb, vbot, pal, dialogue, char_idx, hp, DX, DY);
+    }
+}
+
+/// Draws the compact status plate of the frameless full-view HUD in the
+/// top-left corner with `FON.C00`: one line per entry, light text on black.
+pub fn draw_full_hud_status(rgb: &mut [u8], font: &Font8x8, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let w = (cols * 8 + 4).min(SCREEN_W);
+    let h = (lines.len() * 8 + 3).min(SCREEN_H);
+    for y in 0..h {
+        for x in 0..w {
+            let off = (y * SCREEN_W + x) * 3;
+            rgb[off] = 0;
+            rgb[off + 1] = 0;
+            rgb[off + 2] = 0;
+        }
+    }
+    for (i, line) in lines.iter().enumerate() {
+        font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 2, 2 + (i as i32) * 8, line, [255, 232, 160], None);
     }
 }
 
@@ -499,4 +661,45 @@ pub fn wrap_text(text: &str, max_cols: usize) -> Vec<String> {
         lines.push(cur);
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_layout_is_the_tv_viewport() {
+        assert_eq!(ViewLayout::Classic.viewport(), (16, 16, 198, 118));
+        assert!(!ViewLayout::Classic.clamps_camera());
+    }
+
+    #[test]
+    fn frameless_layouts_fill_the_screen() {
+        assert_eq!(ViewLayout::FullViewHud.viewport(), (0, 0, 320, 200));
+        assert_eq!(ViewLayout::Bare.viewport(), (0, 0, 320, 200));
+        assert!(ViewLayout::FullViewHud.clamps_camera());
+        assert!(ViewLayout::Bare.clamps_camera());
+    }
+
+    #[test]
+    fn h_toggles_between_classic_and_full_view_hud() {
+        assert_eq!(ViewLayout::Classic.toggled(), ViewLayout::FullViewHud);
+        assert_eq!(ViewLayout::FullViewHud.toggled(), ViewLayout::Classic);
+        assert_eq!(ViewLayout::Bare.toggled(), ViewLayout::Classic);
+        assert_eq!(ViewLayout::Classic.toggled().toggled(), ViewLayout::Classic);
+    }
+
+    #[test]
+    fn clamped_origin_stays_inside_the_map() {
+        // Centered in the middle of the map: same as the unclamped origin.
+        assert_eq!(view_origin(4000, 320, 8192, true), 4000 - 160);
+        // Near the top-left edge the view stops at 0 instead of going negative.
+        assert_eq!(view_origin(20, 320, 8192, true), 0);
+        assert_eq!(view_origin(20, 200, 8192, true), 0);
+        // Near the bottom-right edge the view stops at map_pixels - view.
+        assert_eq!(view_origin(8180, 320, 8192, true), 8192 - 320);
+        assert_eq!(view_origin(8180, 200, 8192, true), 8192 - 200);
+        // Classic keeps the original centered (possibly negative) origin.
+        assert_eq!(view_origin(20, 198, 8192, false), 20 - 99);
+    }
 }
