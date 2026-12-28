@@ -41,10 +41,11 @@ impl GameDir {
     /// Candidate game directories, in search order:
     /// 1. `BB_GAME_DIR` environment variable
     /// 2. `badblood/` beside the AppImage file itself (directory of `$APPIMAGE`), when running as an AppImage
-    /// 3. `gamedata/` beside the executable
-    /// 4. `badblood/` beside the executable
-    /// 5. the executable's own directory
-    /// 6. `~/.local/share/bad-blood-engine/gamedata` (Linux)
+    /// 3. `gamedata/` beside the AppImage file itself, when running as an AppImage
+    /// 4. `gamedata/` beside the executable
+    /// 5. `badblood/` beside the executable
+    /// 6. the executable's own directory
+    /// 7. `~/.local/share/bad-blood-engine/gamedata` (Linux)
     ///
     /// For an AppImage, `current_exe()` points into the temporary mount, so the
     /// folder beside the AppImage comes from `$APPIMAGE`, never from the mount
@@ -74,7 +75,7 @@ impl GameDir {
         }
 
         Err(AssetError::MissingFile {
-            name: "Bad Blood DOS game files (pass --game-dir <path>, set BB_GAME_DIR, or put them in a 'badblood' folder beside the AppImage or executable)".into(),
+            name: "Bad Blood DOS game files (pass --game-dir <path>, set BB_GAME_DIR, or put them in a 'badblood' or 'gamedata' folder beside the AppImage or executable)".into(),
             searched,
         })
     }
@@ -117,6 +118,7 @@ fn build_candidates(env_dir: Option<&Path>, appimage: Option<&Path>, exe: Option
             };
             if let Some(dir) = app.parent() {
                 candidates.push(dir.join("badblood"));
+                candidates.push(dir.join("gamedata"));
             }
         }
     }
@@ -150,6 +152,7 @@ mod tests {
             c,
             vec![
                 PathBuf::from("/home/player/games/badblood"),
+                PathBuf::from("/home/player/games/gamedata"),
                 PathBuf::from("/tmp/.mount_badblXYZ/usr/bin/gamedata"),
                 PathBuf::from("/tmp/.mount_badblXYZ/usr/bin/badblood"),
                 PathBuf::from("/tmp/.mount_badblXYZ/usr/bin"),
@@ -161,7 +164,7 @@ mod tests {
     #[test]
     fn relative_appimage_path_is_resolved_against_cwd() {
         let c = build_candidates(None, Some(Path::new("./bb.AppImage")), None, None, Some(Path::new("/work")));
-        assert_eq!(c, vec![PathBuf::from("/work/./badblood")]);
+        assert_eq!(c, vec![PathBuf::from("/work/./badblood"), PathBuf::from("/work/./gamedata")]);
     }
 
     #[test]

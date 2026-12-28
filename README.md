@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.2 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.3 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -46,12 +46,13 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 
 1. The directory in the `BB_GAME_DIR` environment variable
 2. A folder named `badblood` next to the AppImage file itself, when running from an AppImage (the directory containing the `.AppImage`, taken from the `APPIMAGE` environment variable, not the temporary mount point and not the shell's working directory)
-3. `gamedata/` next to the executable
-4. `badblood/` next to the executable
-5. The executable's own directory
-6. `~/.local/share/bad-blood-engine/gamedata`
+3. A folder named `gamedata` next to the AppImage file itself, when running from an AppImage (same directory as above)
+4. `gamedata/` next to the executable
+5. `badblood/` next to the executable
+6. The executable's own directory
+7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.2-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.3-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -67,7 +68,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.2-x86_64.AppImage` is in `~/games`
 
 ## Packaging
 
-- **Linux AppImage:** `VERSION=0.1.0-alpha.2 packaging/build-appimage.sh`
+- **Linux AppImage:** `VERSION=0.1.0-alpha.3 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP:** built by `.github/workflows/windows-portable.yml` using `packaging/windows/build-portable.ps1`
 
 ## License
