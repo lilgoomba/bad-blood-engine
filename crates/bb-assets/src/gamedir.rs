@@ -38,42 +38,45 @@ impl GameDir {
         Ok(dir)
     }
 
-    /// Searches candidate directories in order:
-    /// 1. Explicit cli_path (--game-dir)
-    /// 2. BB_GAME_DIR environment variable
-    /// 3. gamedata/ or badblood/ next to the executable (portable builds)
-    /// 4. ~/.local/share/bad-blood-engine/gamedata (Linux)
+    /// Candidate game directories, in search order:
+    /// 1. `BB_GAME_DIR` environment variable
+    /// 2. `badblood/` beside the AppImage file itself (directory of `$APPIMAGE`), when running as an AppImage
+    /// 3. `gamedata/` beside the executable
+    /// 4. `badblood/` beside the executable
+    /// 5. the executable's own directory
+    /// 6. `~/.local/share/bad-blood-engine/gamedata` (Linux)
+    ///
+    /// For an AppImage, `current_exe()` points into the temporary mount, so the
+    /// folder beside the AppImage comes from `$APPIMAGE`, never from the mount
+    /// point or the shell's working directory.
+    pub fn search_candidates() -> Vec<PathBuf> {
+        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        let exe = std::env::current_exe().ok();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let env_dir = std::env::var_os("BB_GAME_DIR").map(PathBuf::from);
+        let cwd = std::env::current_dir().ok();
+        build_candidates(env_dir.as_deref(), appimage.as_deref(), exe.as_deref(), home.as_deref(), cwd.as_deref())
+    }
+
+    /// Searches candidate directories (see [`GameDir::search_candidates`]).
+    /// An explicit `cli_path` (`--game-dir`) is used as-is and disables the search.
     pub fn discover(cli_path: Option<&Path>) -> Result<Self> {
         if let Some(p) = cli_path {
             return Self::open(p);
         }
 
-        let mut candidates = Vec::new();
-        if let Ok(env_dir) = std::env::var("BB_GAME_DIR") {
-            if !env_dir.is_empty() {
-                candidates.push(PathBuf::from(env_dir));
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                candidates.push(exe_dir.join("gamedata"));
-                candidates.push(exe_dir.join("badblood"));
-                candidates.push(exe_dir.to_path_buf());
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            candidates.push(PathBuf::from(home).join(".local/share/bad-blood-engine/gamedata"));
-        }
-
         let mut searched = Vec::new();
-        for cand in candidates {
+        for cand in Self::search_candidates() {
             searched.push(cand.display().to_string());
             if let Ok(dir) = Self::open(&cand) {
                 return Ok(dir);
             }
         }
 
-        Err(AssetError::MissingFile { name: "Bad Blood DOS game files (pass --game-dir <path> or set BB_GAME_DIR)".into(), searched })
+        Err(AssetError::MissingFile {
+            name: "Bad Blood DOS game files (pass --game-dir <path>, set BB_GAME_DIR, or put them in a 'badblood' folder beside the AppImage or executable)".into(),
+            searched,
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -91,5 +94,88 @@ impl GameDir {
     pub fn read_file(&self, name: &str) -> Result<Vec<u8>> {
         let p = self.path_of(name)?;
         Ok(fs::read(p)?)
+    }
+}
+
+/// Builds the ordered candidate list from explicit inputs (kept separate so it can be unit tested).
+/// A relative `$APPIMAGE` path is resolved against `cwd`, which is only used for that resolution.
+fn build_candidates(env_dir: Option<&Path>, appimage: Option<&Path>, exe: Option<&Path>, home: Option<&Path>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(d) = env_dir {
+        if !d.as_os_str().is_empty() {
+            candidates.push(d.to_path_buf());
+        }
+    }
+    if let Some(app) = appimage {
+        if !app.as_os_str().is_empty() {
+            let app = if app.is_absolute() {
+                app.to_path_buf()
+            } else if let Some(c) = cwd {
+                c.join(app)
+            } else {
+                app.to_path_buf()
+            };
+            if let Some(dir) = app.parent() {
+                candidates.push(dir.join("badblood"));
+            }
+        }
+    }
+    if let Some(exe_dir) = exe.and_then(Path::parent) {
+        candidates.push(exe_dir.join("gamedata"));
+        candidates.push(exe_dir.join("badblood"));
+        candidates.push(exe_dir.to_path_buf());
+    }
+    if let Some(home) = home {
+        if !home.as_os_str().is_empty() {
+            candidates.push(home.join(".local/share/bad-blood-engine/gamedata"));
+        }
+    }
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimage_searches_badblood_beside_the_appimage_file() {
+        let c = build_candidates(
+            None,
+            Some(Path::new("/home/player/games/bad-blood-engine-x86_64.AppImage")),
+            Some(Path::new("/tmp/.mount_badblXYZ/usr/bin/bb")),
+            Some(Path::new("/home/player")),
+            Some(Path::new("/elsewhere")),
+        );
+        assert_eq!(
+            c,
+            vec![
+                PathBuf::from("/home/player/games/badblood"),
+                PathBuf::from("/tmp/.mount_badblXYZ/usr/bin/gamedata"),
+                PathBuf::from("/tmp/.mount_badblXYZ/usr/bin/badblood"),
+                PathBuf::from("/tmp/.mount_badblXYZ/usr/bin"),
+                PathBuf::from("/home/player/.local/share/bad-blood-engine/gamedata"),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_appimage_path_is_resolved_against_cwd() {
+        let c = build_candidates(None, Some(Path::new("./bb.AppImage")), None, None, Some(Path::new("/work")));
+        assert_eq!(c, vec![PathBuf::from("/work/./badblood")]);
+    }
+
+    #[test]
+    fn plain_binary_keeps_existing_locations_including_badblood_beside_exe() {
+        let c = build_candidates(Some(Path::new("/data/bb")), None, Some(Path::new("/opt/bb/bin/bb")), Some(Path::new("/home/player")), None);
+        assert_eq!(
+            c,
+            vec![
+                PathBuf::from("/data/bb"),
+                PathBuf::from("/opt/bb/bin/gamedata"),
+                PathBuf::from("/opt/bb/bin/badblood"),
+                PathBuf::from("/opt/bb/bin"),
+                PathBuf::from("/home/player/.local/share/bad-blood-engine/gamedata"),
+            ]
+        );
     }
 }

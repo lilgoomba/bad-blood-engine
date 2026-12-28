@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.1 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.2 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -16,7 +16,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Origin `.SHP` container and RLE span decoder for title/intro/credits/ending screens (`TITLE0.SHP`, `TITLE1.SHP`, `CREDITS.SHP`, `CREDITS1.SHP`, `INTRO.SHP`, `END.SHP`), the Populux TV-set title/HUD frames (`VBBB.C00`, `VBBB.C01`), and sprite sheets (`VPC.C00..02`, `VPEP.C00..01`, `VMON.C00..26`, `VOBJ.C00`, `VBOT.C00`, `VEXP.C00`, `VMIS.C00`)
   - `FON.C00` 8×8 1-bpp bitmap font loader and blitter
   - Full 4-level hierarchical world decoder (`MAP.C00..C02` → `BLX.C00..C02` → `TIL.C00..C02` → `VCELL.C00..C02` + `TYPE.C00..C02`) for all three 256×256-tile (8,192×8,192 px) map layers
-  - Case-insensitive game directory discovery (`--game-dir`, `BB_GAME_DIR`, executable-adjacent `gamedata/`, `~/.local/share/bad-blood-engine/gamedata`)
+  - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
   - Plays the animated title sequence (`TITLE0.SHP` / `TITLE1.SHP` with `TITLEPAL.VGA`) and Populux TV title screen (`VBBB.C00`)
@@ -40,6 +40,19 @@ cargo test --workspace
 BB_GAME_DIR=/path/to/your/badblood cargo test --workspace
 ```
 
+### Finding your game files
+
+The engine never ships original game files. Unless you pass `--game-dir <path>`, it searches these locations in order and uses the first one that contains the required files:
+
+1. The directory in the `BB_GAME_DIR` environment variable
+2. A folder named `badblood` next to the AppImage file itself, when running from an AppImage (the directory containing the `.AppImage`, taken from the `APPIMAGE` environment variable, not the temporary mount point and not the shell's working directory)
+3. `gamedata/` next to the executable
+4. `badblood/` next to the executable
+5. The executable's own directory
+6. `~/.local/share/bad-blood-engine/gamedata`
+
+For example, if `bad-blood-engine-0.1.0-alpha.2-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+
 ### Controls (`bb`)
 
 | Key | Action |
@@ -54,7 +67,7 @@ BB_GAME_DIR=/path/to/your/badblood cargo test --workspace
 
 ## Packaging
 
-- **Linux AppImage:** `VERSION=0.1.0-alpha.1 packaging/build-appimage.sh`
+- **Linux AppImage:** `VERSION=0.1.0-alpha.2 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP:** built by `.github/workflows/windows-portable.yml` using `packaging/windows/build-portable.ps1`
 
 ## License
