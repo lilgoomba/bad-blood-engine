@@ -100,10 +100,42 @@ Three independent map layers (`C00` Overworld, `C01` Crater/Settlement, `C02` Un
   - `C01` Hut #46 `[59..66, 35..41)` ↔ `C02` outdoors `(692, 675)` / `[689..692, 673..676)` → `(59, 37)`
   - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. Until dialogue/quests are implemented in Phase 3, all six portals are active by default.
 
+## 6a. Full `GAM.000..002` & `GAM.099` Layout (14,655 bytes)
+
+Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
+
+| Offset | Size | `GAME.EXE` `DS` | Meaning |
+| --- | --- | --- | --- |
+| `+0` | 16 B | `DS:0x7deb` | Null-terminated save slot name (`"Start"` in `GAM.000..002`, zeroed in `GAM.099`) |
+| `+16` | 612 B | `DS:0x97ac` | 36 × 17-byte item-type definitions (indexed by `WorldItem.item_type`: `+0` category, `+2` template index; tail unverified) |
+| `+628` | 1,570 B | `DS:0x7dfb` | 157 × 10-byte world/inventory item instances (`owner` `0xff`=ground/`0xfe`=removed, `flags`, `item_type` `0..35` -> `VOBJ.C00`, `i8 building_id`, `u8 floor`, `u8 layer`, `i16 cell_x`, `i16 cell_y`) |
+| `+2198` | 1,131 B | `DS:0x404e` | 29 × 39-byte item/weapon/gear templates (individual combat fields deferred to Phase 3) |
+| `+3333` | 2 B | `DS:0x777c` | Playable character index (`0`=Vartak, `1`=Jak, `2`=Dekker) |
+| `+3335` | 1,488 B | `DS:0x842d` | 16 × 93-byte active entity slots (slot 0 = player: `+0` active, `+6` X, `+8` Y, `+10` building, `+12` floor, `+0x0e` monster_type, `+0x0f` sprite_mode, `+0x18` npc_id, `+0x19` attitude, `+0x34` facing, `+0x3e` HP, `+0x57` layer) |
+| `+4823` | 1,336 B | various | Includes `+5857` `map_layer` (`DS:0x79a3`), `+5863` `on_boat` (`DS:0x77ce`), and unverified story/runtime flags preserved verbatim |
+| `+6159` | 6,862 B | `DS:0x17c4` | 146 × 47-byte NPC roster: 4 × 9-byte time-of-day schedules (`i16 x, i16 y, u8 layer, u8 floor, i8 building_id, u8 wander_radius, u8 pose_shape`) + 11 bytes metadata (`+0x24` faction, `+0x25` respawn_timer, `+0x26` npc_id, `+0x27` `VPEP` start shape, `+0x28` `VPEP` frame count, `+0x2a` facing, `+0x2b` `i8 monster_type`: `>=0` uses `VMON.Cxx`, `<0` uses `VPEP.C0x`) |
+| `+13047` | 2 B | `DS:0x9a17` | Day/night phase (`0`=Dawn, `1`=Day, `2`=Dusk, `3`=Night; resets countdown `DS:0x9c67` to `0x0c00`) |
+| `+13053` | 156 B | `DS:0x4b7b` | Game clock/timer block |
+| `+13227` | 256 B | `DS:0x3402` | 16 × 16-byte trigger/portal zones |
+| `+13483` | 1,172 B | `DS:0x370a..3e44` | 35 dynamic map/door/switch patch records (preserved verbatim until Phase 3) |
+
+## 6b. Monster Spawn Table (`GEN.000`), `THG.DAT`, Day/Night (`VDAY.C00..03`) & Sprite Strides
+
+- **`GEN.000`** (2,960 bytes, uncompressed):
+  - `0x000..0x820` (2,080 bytes): `80 × 26` `u8` encounter probability weights (first 40 rows = Dawn/Day, next 40 rows = Dusk/Night; 26 columns = `VMON.C00..C25`, summing to 100).
+  - `0x820..0xb90` (880 bytes): `40 × 22`-byte geographic spawn regions (`i16 x_min, y_min, x_max, y_max, day_chance, night_chance, day_max, night_max, layer, unk, unk`, half-open `[x_min..x_max) × [y_min..y_max)`).
+- **`THG.DAT`** (287 bytes): Not referenced by `GAME.EXE`, `BADB.EXE`, or `BADBLOOD.EXE`. It is an external release artifact ("The Humble Guys") rather than a game data file.
+- **`VDAY.C00..03`**: LZW-compressed `.SHP` files (1 shape each, `320×129`) blitted at `(0, 0)` around the Populux TV bezel & bottle via `DS:0x01aa = [1, 0, 1, 2, 3]`: Dawn/Dusk -> `VDAY.C01`, Day -> `VDAY.C00`, Night -> `VDAY.C02`, Underground (`C02`) -> `VDAY.C03`.
+- **Directional sprite indexing (`DS:0x0bb4`, 30 bytes per entity type)**:
+  - Directions: `0`=North, `1`=East, `2`=South, `3`=West.
+  - Player (`VPC.C00..02`, entry 29): `stride = 14`, `walk_frames = 3` (`facing * 14 + frame`, frame `1` = standing neutral).
+  - Monsters (`VMON.C00..26`, entries 0..26): per-monster `stride` (`0, 3, 4, or 5`) and `walk_frames` (`2..4`).
+  - NPCs: `VPEP.C00` on layer `C00` and `VPEP.C01` on layers `C01..C02` (`DS:0x03c6 = [0, 1, 1]`), or `VMON.C{monster_type:02d}` when `monster_type >= 0`, or `VPEP.C0x[pose_shape]` when sleeping/special pose is nonzero.
+
 ## 7. Font, Text & Executables
 
 - **`FON.C00`**: Decompresses to 1,024 bytes — 128 ASCII 8×8 1-bpp glyphs (MSB-left).
 - **`MSG.C00`** (LZW, 10,114 bytes decompressed) and **`MSG.001`** (uncompressed, 27,465 bytes): UI prompts and NPC dialogue strings.
-- **`GEN.000`**, **`THG.DAT`**: World entity and object placement tables.
+- **`GEN.000`**: Monster encounter/spawn table (see Section 6b). **`THG.DAT`**: Unreferenced release artifact.
 - **`INTRO.CON`**, **`ALL.CON`**: Plaintext asset manifest / cutscene sequencing scripts.
 - **Executables**: `BADBLOOD.EXE` (Microsoft C launcher), `BADB.EXE` (Borland Turbo C title/intro/credits), `GAME.EXE` (Borland Turbo C main game).

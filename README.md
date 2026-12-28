@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.3 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.4 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -16,11 +16,13 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Origin `.SHP` container and RLE span decoder for title/intro/credits/ending screens (`TITLE0.SHP`, `TITLE1.SHP`, `CREDITS.SHP`, `CREDITS1.SHP`, `INTRO.SHP`, `END.SHP`), the Populux TV-set title/HUD frames (`VBBB.C00`, `VBBB.C01`), and sprite sheets (`VPC.C00..02`, `VPEP.C00..01`, `VMON.C00..26`, `VOBJ.C00`, `VBOT.C00`, `VEXP.C00`, `VMIS.C00`)
   - `FON.C00` 8×8 1-bpp bitmap font loader and blitter
   - Full 4-level hierarchical world decoder (`MAP.C00..C02` → `BLX.C00..C02` → `TIL.C00..C02` → `VCELL.C00..C02` + `TYPE.C00..C02`) for all three 256×256-tile (8,192×8,192 px) map layers
+  - `GAM.000..002` & `GAM.099` world-state decoder (items, active entities, 146 scheduled NPCs, day/night phase, triggers) and `GEN.000` monster spawn table decoder
+  - `BLD.000`/`HUT.000` building interior overlays, cell-level collision (`TYPE.C00..C02`), and all six inter-layer portals
   - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
   - Plays the animated title sequence (`TITLE0.SHP` / `TITLE1.SHP` with `TITLEPAL.VGA`) and Populux TV title screen (`VBBB.C00`)
-  - Interactive exploration of all three world map layers (`C00` Overworld, `C01` Interiors/Settlements, `C02` Underground) inside the original gameplay HUD overlay (`VBBB.C01`) with selectable playable character sprites (`VPC.C00` Vartak, `VPC.C01` Jak, `VPC.C02` Dekker)
+  - Interactive exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs (`VPEP.C00..01` & `VMON`), wilderness monsters (`GEN.000` + `VMON.C00..26`), ground items (`VOBJ.C00`), directional player facing (`VPC.C00..02`), and the day/night cycle (`VDAY.C00..03`, `N` to cycle)
   - Headless `--screenshot <file.png>` rendering for automated verification
 - **`bbview`** (scrollable 640×400 world map viewer)
 

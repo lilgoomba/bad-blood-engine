@@ -17,19 +17,19 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] SDL2 front-end (`bb`) and map viewer (`bbview`) with `--screenshot` capture
 - [x] Case-insensitive bring-your-own-game-files discovery
 
-## Phase 2 — Collision, Transitions & World State (Current)
+## Phase 2 — Collision, Transitions & World State (0.1.0-alpha.4)
 
 - [x] Decode `TYPE.C00..C02` per-cell terrain passability, water, hazard, door, stairs, and switch flags from `GAME.EXE`
 - [x] Decode `BLD.000` and `HUT.000` building/hut interior overlays and multi-floor stairs
 - [x] Decode `GAM.099` starting player position and inter-layer portal table (`C00` ↔ `C01` ↔ `C02`)
 - [x] Implement player movement with cell-level collision (default), debug free-pan camera (`F`), building entry/exit, and all six layer transitions
 - [x] Linux x86_64 AppImage packaging (no game data bundled)
-- [ ] Decode remaining `GAM.000..002, 099` fields (stats, inventory, entity states, story flags)
-- [ ] Decode `GEN.000` and `THG.DAT` (world NPC, monster, and item placement tables)
-- [ ] Render NPCs (`VPEP.C00..01`), monsters (`VMON.C00..26, 99`), and items (`VOBJ.C00`) on the map with directional animation
-- [ ] Day/night cycle (`VDAY.C00..03`) and directional player sprite facing
+- [x] Decode remaining `GAM.000..002, 099` fields (item definitions, 157 world items, 16 active entities, 146 scheduled NPCs, day/night phase, triggers; unverified story/patch fields preserved as unknown)
+- [x] Decode `GEN.000` (40 geographic day/night monster spawn regions & weighted encounter tables) and confirm `THG.DAT` is an unreferenced release artifact
+- [x] Render NPCs (`VPEP.C00..01` & `VMON`), wilderness monsters (`VMON.C00..26`), and ground items (`VOBJ.C00`) on the map with directional animation, Y-sorting, and entity collision
+- [x] Day/night cycle (`VDAY.C00..03`, Dawn/Day/Dusk/Night/Underground sky backdrops + NPC schedules) and directional player sprite facing (`VPC.C00..02`)
 
-## Phase 3 — Core Gameplay Loop
+## Phase 3 — Core Gameplay Loop (Next)
 
 - [ ] Character selection flow (Vartak, Jak, Dekker) and HUD status gauges (`VBOT.C00` bottle meter, inventory, examine, use)
 - [ ] Dialogue & message decoder for `MSG.C00` (UI strings) and `MSG.001` (NPC conversations)

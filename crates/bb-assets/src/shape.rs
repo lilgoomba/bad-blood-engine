@@ -117,6 +117,40 @@ impl ShapeTable {
         })
     }
 
+    /// Blits a shape onto an RGB24 framebuffer, clipped to the rectangle
+    /// `(clip_x, clip_y, clip_w, clip_h)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgb_clipped(
+        &self,
+        index: usize,
+        pal: &crate::palette::Palette,
+        dst: &mut [u8],
+        dst_w: usize,
+        dst_h: usize,
+        anchor_x: i32,
+        anchor_y: i32,
+        clip_x: i32,
+        clip_y: i32,
+        clip_w: i32,
+        clip_h: i32,
+    ) -> Result<()> {
+        let off = *self.offsets.get(index).ok_or_else(|| AssetError::InvalidFormat(format!("shape index {index} out of range (len={})", self.offsets.len())))?;
+        let x_min = clip_x.max(0);
+        let y_min = clip_y.max(0);
+        let x_max = (clip_x + clip_w).min(dst_w as i32);
+        let y_max = (clip_y + clip_h).min(dst_h as i32);
+
+        self.decode_spans(off + 8, anchor_x, anchor_y, |x, y, color| {
+            if x >= x_min && x < x_max && y >= y_min && y < y_max {
+                let rgb = pal.color(color);
+                let idx = ((y as usize) * dst_w + (x as usize)) * 3;
+                dst[idx] = rgb[0];
+                dst[idx + 1] = rgb[1];
+                dst[idx + 2] = rgb[2];
+            }
+        })
+    }
+
     fn decode_spans<F>(&self, mut p: usize, base_x: i32, base_y: i32, mut put: F) -> Result<()>
     where
         F: FnMut(i32, i32, u8),

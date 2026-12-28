@@ -5,7 +5,9 @@
 //! their own DOS installation via `gamedir::GameDir`.
 
 pub mod font;
+pub mod gam;
 pub mod gamedir;
+pub mod gen;
 pub mod lzw;
 pub mod map;
 pub mod palette;

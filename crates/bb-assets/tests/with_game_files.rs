@@ -147,3 +147,60 @@ fn collision_building_exit_and_layer_transitions() {
     }
     assert!(returned_hut27, "expected C02 -> C00 Hut #27 transition");
 }
+
+#[test]
+fn decodes_gam_gen_vday_vpep_vobj_vmon() {
+    let Some(dir) = game_dir() else { return };
+
+    // GAM.099 + GAM.000..002
+    let gs = bb_assets::gam::GameState::load_initial(&dir).unwrap();
+    assert_eq!(gs.world_items.len(), 157);
+    assert_eq!(gs.npcs.len(), 146);
+    assert_eq!(gs.active_entities.len(), 16);
+    assert_eq!(gs.item_types.len(), 36);
+    assert_eq!(gs.item_templates.len(), 29);
+    assert_eq!(gs.triggers.len(), 16);
+    assert_eq!(gs.day_phase, bb_assets::gam::DayPhase::Night);
+    assert_eq!((gs.player().cell_x, gs.player().cell_y, gs.player().building_id), (777, 390, Some(4)));
+    let ground_items = gs.world_items.iter().filter(|it| it.is_on_ground()).count();
+    assert!(ground_items > 20, "expected ground items in GAM.099, got {ground_items}");
+    let present_npcs = gs.npcs.iter().filter(|n| n.is_present()).count();
+    assert!(present_npcs > 100, "expected >100 present NPCs, got {present_npcs}");
+
+    for slot in 0..=2u8 {
+        if let Ok(s) = bb_assets::gam::GameState::load(&dir, slot) {
+            assert_eq!(s.npcs.len(), 146);
+            assert_eq!(s.world_items.len(), 157);
+        }
+    }
+
+    // GEN.000
+    let gen = bb_assets::gen::MonsterGenTable::load(&dir).unwrap();
+    assert_eq!(gen.regions.len(), 40);
+    let (reg_idx, reg) = gen.region_at(0, 100, 100).expect("region 0 covers (100,100)");
+    assert_eq!(reg_idx, 0);
+    assert!(reg.day_max_monsters > 0);
+    assert!(gen.pick_monster_type(0, false, 0).is_some());
+    assert!(gen.pick_monster_type(0, true, 50).is_some());
+
+    // VDAY.C00..03
+    for i in 0..=3 {
+        let tbl = ShapeTable::from_lzw(&dir.read_file(&format!("VDAY.C0{i}")).unwrap()).unwrap();
+        assert_eq!(tbl.len(), 1);
+        let s = tbl.decode(0).unwrap();
+        assert_eq!(s.width, 320);
+        assert!((128..=130).contains(&s.height));
+    }
+
+    // VPEP.C00..01, VOBJ.C00, VMON.C00..26
+    let vpep0 = ShapeTable::from_lzw(&dir.read_file("VPEP.C00").unwrap()).unwrap();
+    let vpep1 = ShapeTable::from_lzw(&dir.read_file("VPEP.C01").unwrap()).unwrap();
+    assert_eq!(vpep0.len(), 55);
+    assert_eq!(vpep1.len(), 54);
+    let vobj = ShapeTable::from_lzw(&dir.read_file("VOBJ.C00").unwrap()).unwrap();
+    assert_eq!(vobj.len(), 36);
+    for m in 0..=26u8 {
+        let vmon = ShapeTable::from_lzw(&dir.read_file(&format!("VMON.C{m:02}")).unwrap()).unwrap();
+        assert!(vmon.len() >= 10, "VMON.C{m:02} had only {} shapes", vmon.len());
+    }
+}

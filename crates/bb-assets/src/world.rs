@@ -514,6 +514,25 @@ pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], build
     outcome
 }
 
+/// Returns true if moving to `(target_x, target_y)` collides with any active entity
+/// located at one of `occupied_cells` (within 1 cell in both X and Y, matching
+/// `GAME.EXE`'s sprite-box entity collision at `0a90:0d98`).
+#[inline]
+pub fn collides_with_entity(target_x: i32, target_y: i32, occupied_cells: &[(i32, i32)]) -> bool {
+    occupied_cells.iter().any(|&(ex, ey)| (target_x - ex).abs() <= 1 && (target_y - ey).abs() <= 1)
+}
+
+/// Computes the target cell of stepping one cell in `dir` from `(cell_x, cell_y)`.
+#[inline]
+pub fn step_delta(dir: Direction) -> (i32, i32) {
+    match dir {
+        Direction::North => (0, -1),
+        Direction::East => (1, 0),
+        Direction::South => (0, 1),
+        Direction::West => (-1, 0),
+    }
+}
+
 fn read_u16(buf: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([buf[off], buf[off + 1]])
 }
