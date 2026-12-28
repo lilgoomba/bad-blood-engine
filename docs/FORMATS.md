@@ -284,3 +284,16 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - **`GEN.000`**: Monster encounter/spawn table (see Section 6b). **`THG.DAT`**: Unreferenced release artifact.
 - **`INTRO.CON`**, **`ALL.CON`**: Plaintext asset manifest / cutscene sequencing scripts.
 - **Executables**: `BADBLOOD.EXE` (Microsoft C launcher), `BADB.EXE` (Borland Turbo C title/intro/credits), `GAME.EXE` (Borland Turbo C main game).
+
+
+## UI Window Tiles (`VWIN.C00`) & `GAME.EXE` Runtime Tables
+
+- `VWIN.C00` is an LZW-compressed archive of **83 raw 8×8 8-bpp VGA tiles** (5,312 bytes decompressed, 64 bytes/tile, indexed into `VPAL.C00`, color 0 = black). `GAME.EXE` composes the riveted scrap-metal UI boxes from specific border and fill tile indices (corners `0/1/2/3`, top/bottom/left/right borders, and interior metal tiles).
+- `VBOT.C00` contains 2 shapes: shape `0` (empty/dark green bottle at `(261, 25)`) and shape `1` (full/bright green bottle at `(261, 24)`). `GAME.EXE` uses per-character HP→empty-rows lookup tables at `DGROUP:0x334a` (Dekker `0..=25`, Varigg `0..=30`, Jakka `0..=20`) to clip shape `0` to the top `empty_rows` rows and shape `1` to the remaining lower rows.
+- `GAME.EXE` `DGROUP` (file offset `0x15770`) stores runtime dialogue and noun tables:
+  - `0x59ed`: 197 noun/topic string pointers (supporting `&singular&plural` markup)
+  - `0x612a`: 9 Talk/UI menu labels
+  - `0x4aa5`: 78 NPC display-name noun indices
+  - `0x4c17` / `0x4d4f`: 78 NPC mission/chitchat table indices, resolved via `0x4f23` (`MISSION_MSG_TBL`) and `0x512b` (`CHITCHAT_MSG_TBL`) to unified `MSG.C00`+`MSG.001` message IDs
+  - `0x4deb` / `0x52eb` / `0x5435` / `0x56c9` / `0x5813`: per-NPC topic rule slices (topic noun index, reply message ID, sentinel, unlocked topic index)
+- `GAM.00x` stores the player's currently known conversation topics at byte offset `5345` (up to 50 `u16` entries, masked with `0x7fff`, terminated by `0x0000` or `0xffff`), and each 17-byte `item_types` record stores `use_msg_id` at `+13..15`.

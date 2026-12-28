@@ -7,7 +7,7 @@ use bb_assets::gam::{DayPhase, GameState, ItemTypeDef, WorldItem, PHASE_TICKS_PE
 use bb_assets::gamedir::GameDir;
 use bb_assets::gen::{monster_anim_spec, vpep_file_index, MonsterGenTable, PLAYER_ANIM_SPEC};
 use bb_assets::map::{terrain, WorldMap, CELL_SIZE, MAP_PIXELS};
-use bb_assets::msg::{DialogueDb, MessageTable};
+use bb_assets::msg::{DialogueDb, MessageTable, VWinTiles};
 use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
 use bb_assets::world::{collides_with_entity, step_delta, try_step, BuildingData, Direction, InitialState, PlayerPos, StepOutcome};
@@ -19,9 +19,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use ui::{ActiveButton, SCREEN_H, SCREEN_W, TV_H, TV_W, TV_X, TV_Y};
+use ui::{CHAR_SELECT_ORDER, SCREEN_H, SCREEN_W, TV_H, TV_W, TV_X, TV_Y};
 
-const CHAR_NAMES: [&str; 3] = ["VARTAK", "JAK", "DEKKER"];
+const CHAR_NAMES: [&str; 3] = ["Dekker", "Varigg", "Jakka"];
 const LAYER_NAMES: [&str; 3] = ["OVERWORLD (C00)", "CRATER (C01)", "UNDERGROUND (C02)"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,58 +35,40 @@ enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartupPanel {
     Talk,
+    TalkTopics,
+    TalkReply,
     Inventory,
     Examine,
+    ExamineDesc,
     Use,
     Options,
 }
 
-#[derive(Clone, Debug)]
-enum TalkChoice {
-    LatestNews,
-    Chitchat,
-    Topic(usize),
-    SayBye,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TalkStage {
+    MainMenu,
+    TopicMenu,
+    Message,
 }
 
 #[derive(Clone, Debug)]
 struct TalkState {
     npc_id: usize,
-    speaker_name: String,
-    speech: String,
-    speech_scroll: usize,
-    choices: Vec<(String, TalkChoice)>,
+    npc_name: String,
+    stage: TalkStage,
     selected: usize,
-}
-
-#[derive(Clone, Debug)]
-enum ExamineTarget {
-    Npc { npc_id: usize, label: String, dist: i32 },
-    Monster { monster_type: u8, label: String, dist: i32 },
-    GroundItem { world_idx: usize, item_type: u8, label: String },
+    message: String,
 }
 
 #[derive(Clone, Debug)]
 enum ActivePanel {
     None,
+    Message(String),
     Talk(TalkState),
-    Inventory { selected: usize },
-    Examine { targets: Vec<ExamineTarget>, selected: usize },
+    Inventory,
+    Examine { selected: usize },
     Use { selected: usize },
     Options { selected: usize },
-}
-
-impl ActivePanel {
-    fn active_button(&self) -> Option<ActiveButton> {
-        match self {
-            ActivePanel::None => None,
-            ActivePanel::Talk(_) => Some(ActiveButton::Talk),
-            ActivePanel::Inventory { .. } => Some(ActiveButton::Inventory),
-            ActivePanel::Examine { .. } => Some(ActiveButton::Examine),
-            ActivePanel::Use { .. } => Some(ActiveButton::Use),
-            ActivePanel::Options { .. } => Some(ActiveButton::Options),
-        }
-    }
 }
 
 struct Cli {
@@ -160,8 +142,11 @@ fn parse_cli() -> Result<Cli, String> {
                 let p = args.next().ok_or("--panel requires talk|inventory|examine|use|options")?;
                 cli.startup_panel = Some(match p.to_ascii_lowercase().as_str() {
                     "talk" => StartupPanel::Talk,
+                    "talk-topics" => StartupPanel::TalkTopics,
+                    "talk-reply" => StartupPanel::TalkReply,
                     "inventory" | "inv" => StartupPanel::Inventory,
                     "examine" | "exam" => StartupPanel::Examine,
+                    "examine-desc" => StartupPanel::ExamineDesc,
                     "use" => StartupPanel::Use,
                     "options" | "opts" => StartupPanel::Options,
                     _ => return Err(format!("unknown --panel '{p}'")),
@@ -295,11 +280,14 @@ fn print_help() {
 struct Assets {
     vpal: Palette,
     tpal: Palette,
+    intropal: Palette,
     font: Font8x8,
     title0: Option<ShapeTable>,
     title1: Option<ShapeTable>,
+    intro: Option<ShapeTable>,
     tv_title: ShapeTable,
     vbot: Option<ShapeTable>,
+    vwin: Option<VWinTiles>,
     vday: [Option<ShapeTable>; 4],
     maps: [WorldMap; 3],
     buildings: BuildingData,
@@ -318,11 +306,14 @@ impl Assets {
     fn load(dir: &GameDir, save_slot: u8) -> bb_assets::Result<Self> {
         let vpal = Palette::from_lzw(&dir.read_file("VPAL.C00")?)?;
         let tpal = dir.read_file("TITLEPAL.VGA").ok().and_then(|b| Palette::from_iff_pbm(&b).ok()).unwrap_or_else(|| vpal.clone());
+        let intropal = dir.read_file("INTROPAL.VGA").ok().and_then(|b| Palette::from_iff_pbm(&b).ok()).unwrap_or_else(|| tpal.clone());
         let font = Font8x8::from_lzw(&dir.read_file("FON.C00")?)?;
         let title0 = dir.read_file("TITLE0.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let title1 = dir.read_file("TITLE1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let intro = dir.read_file("INTRO.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let tv_title = ShapeTable::from_lzw(&dir.read_file("VBBB.C00")?)?;
         let vbot = dir.read_file("VBOT.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let vwin = VWinTiles::load(dir).ok();
         let vday = [
             dir.read_file("VDAY.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok()),
             dir.read_file("VDAY.C01").ok().and_then(|b| ShapeTable::from_lzw(&b).ok()),
@@ -348,7 +339,7 @@ impl Assets {
             let tbl = dir.read_file(&format!("VMON.C{m:02}")).ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
             vmon.push(tbl);
         }
-        Ok(Self { vpal, tpal, font, title0, title1, tv_title, vbot, vday, maps, buildings, initial, gam, gen, messages, dialogue, pcs, vpep, vobj, vmon })
+        Ok(Self { vpal, tpal, intropal, font, title0, title1, intro, tv_title, vbot, vwin, vday, maps, buildings, initial, gam, gen, messages, dialogue, pcs, vpep, vobj, vmon })
     }
 }
 
@@ -410,9 +401,7 @@ struct State {
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
     debug_until: Instant,
-    /// Player-visible game notice inside the CRT (e.g. Talk/Examine/Use feedback from MSG.C00).
-    game_notice: String,
-    notice_until: Instant,
+
     should_quit: bool,
 }
 
@@ -430,11 +419,6 @@ impl State {
     fn set_debug(&mut self, msg: impl Into<String>, secs: u64) {
         self.debug_msg = msg.into();
         self.debug_until = Instant::now() + Duration::from_secs(secs);
-    }
-
-    fn set_notice(&mut self, msg: impl Into<String>, secs: u64) {
-        self.game_notice = msg.into();
-        self.notice_until = Instant::now() + Duration::from_secs(secs);
     }
 
     fn unlock_topic(&mut self, topic_id: usize) {
@@ -461,11 +445,270 @@ impl State {
             .enumerate()
             .filter(|(_, def)| def.carried_qty > 0)
             .map(|(t, def)| {
-                let name = self.item_display_name(t as u8, def.carried_qty > 1, assets);
-                let label = if def.carried_qty > 1 { format!("{name} x{}", def.carried_qty) } else { name };
-                (t as u8, def.carried_qty, label)
+                let name = self.item_display_name(t as u8, false, assets);
+                (t as u8, def.carried_qty, name)
             })
             .collect()
+    }
+
+    fn nearest_npc(&self, max_dist: i32) -> Option<usize> {
+        self.npcs
+            .iter()
+            .filter(|n| n.layer == self.player.layer && n.building_id == self.player.building_id && n.floor == self.player.floor)
+            .map(|n| {
+                let d = (n.cell_x - self.player.cell_x).abs() + (n.cell_y - self.player.cell_y).abs();
+                (d, n.npc_id)
+            })
+            .filter(|&(d, _)| d <= max_dist)
+            .min_by_key(|&(d, _)| d)
+            .map(|(_, id)| id)
+    }
+
+    fn talk_main_choices(&self, assets: &Assets) -> Vec<String> {
+        let talk_about = assets.dialogue.talk_menu.get(1).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Talk About...".into());
+        let chitchat = assets.dialogue.talk_menu.get(6).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Start chitchat".into());
+        let say_bye = assets.dialogue.talk_menu.get(8).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Say bye".into());
+        vec![talk_about, chitchat, say_bye]
+    }
+
+    fn talk_topic_choices(&self, assets: &Assets) -> Vec<(String, Option<usize>)> {
+        let latest = assets
+            .dialogue
+            .noun(3, false)
+            .map(|s| {
+                let mut ch = s.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()),
+                    None => "Latest news".into(),
+                }
+            })
+            .unwrap_or_else(|| "Latest news".into());
+        let mut out = vec![(latest, None)];
+        for &tid in &self.known_topics {
+            if let Some(label) = assets.dialogue.noun(tid, false) {
+                if !label.is_empty() {
+                    out.push((label, Some(tid)));
+                }
+            }
+        }
+        out
+    }
+
+    fn open_talk(&mut self, assets: &Assets) {
+        let Some(npc_id) = self.nearest_npc(6) else {
+            let msg = assets.messages.format(2, None).unwrap_or_else(|| "No one is close enough to hear you.".into());
+            self.panel = ActivePanel::Message(msg);
+            return;
+        };
+        let npc_name = assets.dialogue.npc_name(npc_id as u8).unwrap_or_else(|| "them".into());
+        self.panel = ActivePanel::Talk(TalkState { npc_id, npc_name, stage: TalkStage::MainMenu, selected: 0, message: String::new() });
+    }
+
+    fn activate_talk_choice(&mut self, assets: &Assets) {
+        let ActivePanel::Talk(ts) = self.panel.clone() else { return };
+        let player_name = CHAR_NAMES[self.char_idx];
+        match ts.stage {
+            TalkStage::MainMenu => match ts.selected {
+                0 => {
+                    self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::TopicMenu, selected: 0, ..ts });
+                }
+                1 => {
+                    let msg = assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.chitchat_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default();
+                    if msg.is_empty() {
+                        self.panel = ActivePanel::None;
+                    } else {
+                        self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, message: msg, ..ts });
+                    }
+                }
+                _ => {
+                    self.panel = ActivePanel::None;
+                }
+            },
+            TalkStage::TopicMenu => {
+                let topics = self.talk_topic_choices(assets);
+                let Some((_, topic_opt)) = topics.get(ts.selected) else { return };
+                let reply = match topic_opt {
+                    None => assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.mission_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default(),
+                    Some(tid) => {
+                        let rule = assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.topics.iter().find(|r| r.topic_idx as usize == *tid)).cloned();
+                        if let Some(r) = rule {
+                            if let Some(u) = r.unlock_topic {
+                                self.unlock_topic(u as usize);
+                            }
+                            assets.messages.format(r.msg_id as usize, Some(player_name)).unwrap_or_default()
+                        } else {
+                            assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.chitchat_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default()
+                        }
+                    }
+                };
+                self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, message: reply, ..ts });
+            }
+            TalkStage::Message => {
+                self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::MainMenu, selected: 0, message: String::new(), ..ts });
+            }
+        }
+    }
+
+    fn inventory_lines(&self, assets: &Assets) -> Vec<String> {
+        let mut weapons: Vec<String> = Vec::new();
+        let mut gear: Vec<String> = Vec::new();
+        for (t, def) in self.item_types.iter().enumerate() {
+            if def.carried_qty == 0 {
+                continue;
+            }
+            let plural = def.carried_qty > 1;
+            let name = self.item_display_name(t as u8, plural, assets);
+            if def.category == 0 || def.category == 5 {
+                if def.max_qty > 1 {
+                    let pad = 21usize.saturating_sub(name.len() + 3);
+                    weapons.push(format!("{name}...{:>pad$} Shells", def.carried_qty));
+                } else {
+                    weapons.push(name);
+                }
+            } else if def.category == 3 {
+                gear.push(format!("{} portions of {name}", def.carried_qty));
+            } else if def.carried_qty > 1 {
+                gear.push(format!("{} {name}", def.carried_qty));
+            } else {
+                gear.push(name);
+            }
+        }
+        if weapons.is_empty() && gear.is_empty() {
+            let empty = assets.messages.format(9, None).unwrap_or_else(|| "You're not carrying anything.".into());
+            return vec![empty];
+        }
+        let mut lines = Vec::new();
+        if !weapons.is_empty() {
+            lines.push("Here is your arsenal...".into());
+            lines.extend(weapons);
+        }
+        if !gear.is_empty() {
+            lines.push("You are also carrying...".into());
+            lines.extend(gear);
+        }
+        lines
+    }
+
+    fn open_inventory(&mut self) {
+        self.panel = ActivePanel::Inventory;
+    }
+
+    fn open_examine(&mut self, assets: &Assets) {
+        if self.carried_items(assets).is_empty() {
+            let msg = assets.messages.format(9, None).unwrap_or_else(|| "You're not carrying anything.".into());
+            self.panel = ActivePanel::Message(msg);
+        } else {
+            self.panel = ActivePanel::Examine { selected: 0 };
+        }
+    }
+
+    fn examine_carried_item(&mut self, list_idx: usize, assets: &Assets) {
+        let carried = self.carried_items(assets);
+        let Some(&(item_type, _, _)) = carried.get(list_idx) else { return };
+        let desc = self.item_types.get(item_type as usize).and_then(|d| assets.messages.format(d.examine_msg_id as usize, None)).unwrap_or_default();
+        self.panel = if desc.is_empty() { ActivePanel::None } else { ActivePanel::Message(desc) };
+    }
+
+    fn open_use(&mut self, assets: &Assets) {
+        if self.carried_items(assets).is_empty() {
+            let msg = assets.messages.format(9, None).unwrap_or_else(|| "You're not carrying anything.".into());
+            self.panel = ActivePanel::Message(msg);
+        } else {
+            self.panel = ActivePanel::Use { selected: 0 };
+        }
+    }
+
+    fn use_carried_item(&mut self, list_idx: usize, assets: &Assets) {
+        let carried = self.carried_items(assets);
+        let Some(&(item_type, _, _)) = carried.get(list_idx) else { return };
+        let Some(def) = self.item_types.get(item_type as usize).cloned() else { return };
+        let msg = assets.messages.format(def.use_msg_id as usize, None).unwrap_or_default();
+
+        match def.category {
+            3 => {
+                // Food: GAME.EXE 0x2ca0 heals 8 HP capped at max_hp and decrements qty
+                self.hp = (self.hp + 8).min(self.max_hp);
+                if let Some(d) = self.item_types.get_mut(item_type as usize) {
+                    d.carried_qty = d.carried_qty.saturating_sub(1);
+                }
+                self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
+            }
+            0 | 5 => {
+                // Weapon: ready/equip, display MSG.C00[use_msg_id]
+                self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
+            }
+            _ => {
+                // Utility/quest item: display MSG.C00[use_msg_id]; special effects deferred
+                let text = if msg.is_empty() { "Not yet implemented.".into() } else { msg };
+                self.panel = ActivePanel::Message(text);
+            }
+        }
+    }
+
+    fn pickup_nearby_item(&mut self, assets: &Assets) {
+        let found = self
+            .world_items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.is_on_ground() && it.layer == self.player.layer && it.building_id == self.player.building_id && it.floor as usize == self.player.floor)
+            .map(|(idx, it)| {
+                let d = (it.cell_x as i32 - self.player.cell_x).abs() + (it.cell_y as i32 - self.player.cell_y).abs();
+                (d, idx, it.item_type)
+            })
+            .filter(|&(d, _, _)| d <= 4)
+            .min_by_key(|&(d, _, _)| d);
+
+        if let Some((_, idx, itype)) = found {
+            self.world_items[idx].owner = 0xfe;
+            if let Some(def) = self.item_types.get_mut(itype as usize) {
+                def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
+            }
+            let name = self.item_display_name(itype, false, assets);
+            self.panel = ActivePanel::Message(format!("Picked up {name}."));
+        }
+    }
+
+    fn options_labels(&self, assets: &Assets) -> Vec<String> {
+        let msg_id = if self.wimp_mode { 24 } else { 23 };
+        if let Some(raw) = assets.messages.get(msg_id) {
+            let mut lines: Vec<String> = raw.split('\n').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if let Some(first) = lines.first_mut() {
+                let mut ch = first.chars();
+                if let Some(c) = ch.next() {
+                    *first = format!("{}{}", c.to_ascii_uppercase(), ch.as_str());
+                }
+            }
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+        vec!["Pause game".into(), "save game".into(), "load game".into(), if self.wimp_mode { "Warrior Mode".into() } else { "Wimp Mode".into() }, "use joystick".into(), "Quit".into()]
+    }
+
+    fn open_options(&mut self) {
+        self.panel = ActivePanel::Options { selected: 0 };
+    }
+
+    fn activate_option(&mut self, sel: usize, assets: &Assets) {
+        match sel {
+            0 => {
+                let msg = assets.messages.format(16, None).unwrap_or_else(|| "Game paused.".into());
+                self.panel = ActivePanel::Message(msg);
+            }
+            1 | 2 => {
+                self.panel = ActivePanel::Message("Save/Load not yet implemented.".into());
+            }
+            3 => {
+                self.wimp_mode = !self.wimp_mode;
+                self.panel = ActivePanel::None;
+            }
+            4 => {
+                self.panel = ActivePanel::Message("Joystick not yet implemented.".into());
+            }
+            _ => {
+                self.should_quit = true;
+            }
+        }
     }
 
     /// Rebuilds scheduled NPCs for the current `day_phase` from `GAM.xxx`.
@@ -666,315 +909,6 @@ impl State {
             }
         }
         outcome
-    }
-
-    fn npc_display_name(&self, npc_id: usize, assets: &Assets) -> String {
-        if let Some(gam) = &assets.gam {
-            if let Some(rec) = gam.npcs.iter().find(|n| n.npc_id as usize == npc_id) {
-                if rec.monster_type >= 0 {
-                    return assets.dialogue.monster_name(rec.monster_type as u8);
-                }
-            }
-        }
-        format!("VILLAGER #{npc_id}")
-    }
-
-    fn build_talk_choices(&self, npc_id: usize, assets: &Assets) -> Vec<(String, TalkChoice)> {
-        let mut choices = Vec::new();
-        if assets.dialogue.mission_for(npc_id, self.char_idx).is_some() {
-            let lbl = assets.dialogue.noun(3, false).unwrap_or_else(|| "LATEST NEWS".into());
-            choices.push((lbl, TalkChoice::LatestNews));
-        }
-        if assets.dialogue.chitchat_for(npc_id, self.char_idx).is_some() {
-            let lbl = assets.dialogue.talk_menu.get(6).cloned().unwrap_or_else(|| "CHITCHAT".into());
-            choices.push((lbl, TalkChoice::Chitchat));
-        }
-        let mut added_topics = Vec::new();
-        for tr in assets.dialogue.npc_topics(npc_id) {
-            if let Some(name) = assets.dialogue.noun(tr.topic_id, false) {
-                if !added_topics.contains(&tr.topic_id) {
-                    added_topics.push(tr.topic_id);
-                    choices.push((format!("ASK: {name}"), TalkChoice::Topic(tr.topic_id)));
-                }
-            }
-        }
-        for &tid in &self.known_topics {
-            if !added_topics.contains(&tid) {
-                if let Some(name) = assets.dialogue.noun(tid, false) {
-                    added_topics.push(tid);
-                    choices.push((format!("ASK: {name}"), TalkChoice::Topic(tid)));
-                }
-            }
-        }
-        let bye = assets.dialogue.talk_menu.get(8).cloned().unwrap_or_else(|| "SAY BYE".into());
-        choices.push((bye, TalkChoice::SayBye));
-        choices
-    }
-
-    fn open_talk(&mut self, assets: &Assets) {
-        let nearest = self
-            .npcs
-            .iter()
-            .filter(|n| n.layer == self.player.layer && n.building_id == self.player.building_id && n.floor == self.player.floor)
-            .map(|n| {
-                let d = (n.cell_x - self.player.cell_x).abs() + (n.cell_y - self.player.cell_y).abs();
-                (d, n.npc_id)
-            })
-            .filter(|&(d, _)| d <= 12)
-            .min_by_key(|&(d, _)| d);
-
-        let Some((_, npc_id)) = nearest else {
-            let msg = assets.messages.format(2, None).unwrap_or_else(|| "NO ONE IS CLOSE ENOUGH TO HEAR YOU.".into());
-            self.set_notice(msg, 3);
-            return;
-        };
-
-        let speaker_name = self.npc_display_name(npc_id, assets);
-        let speech = if let Some((msg_id, unlock)) = assets.dialogue.chitchat_for(npc_id, self.char_idx) {
-            if let Some(t) = unlock {
-                self.unlock_topic(t);
-            }
-            assets.messages.format(msg_id, Some(&speaker_name)).unwrap_or_default()
-        } else if let Some((msg_id, unlock)) = assets.dialogue.mission_for(npc_id, self.char_idx) {
-            if let Some(t) = unlock {
-                self.unlock_topic(t);
-            }
-            assets.messages.format(msg_id, Some(&speaker_name)).unwrap_or_default()
-        } else if let Some(first) = assets.dialogue.npc_topics(npc_id).first() {
-            if let Some(t) = first.unlock_topic {
-                self.unlock_topic(t);
-            }
-            assets.messages.format(first.msg_id, Some(&speaker_name)).unwrap_or_default()
-        } else {
-            assets.messages.format(3, Some(&speaker_name)).unwrap_or_else(|| "WHAT DO YOU SAY?".into())
-        };
-
-        let choices = self.build_talk_choices(npc_id, assets);
-        self.panel = ActivePanel::Talk(TalkState { npc_id, speaker_name, speech, speech_scroll: 0, choices, selected: 0 });
-    }
-
-    fn activate_talk_choice(&mut self, assets: &Assets) {
-        let ActivePanel::Talk(ts) = &self.panel else { return };
-        let npc_id = ts.npc_id;
-        let speaker = ts.speaker_name.clone();
-        let Some((_, choice)) = ts.choices.get(ts.selected).cloned() else { return };
-
-        let new_speech = match choice {
-            TalkChoice::SayBye => {
-                self.panel = ActivePanel::None;
-                return;
-            }
-            TalkChoice::LatestNews => {
-                if let Some((msg_id, unlock)) = assets.dialogue.mission_for(npc_id, self.char_idx) {
-                    if let Some(t) = unlock {
-                        self.unlock_topic(t);
-                    }
-                    assets.messages.format(msg_id, Some(&speaker)).unwrap_or_default()
-                } else {
-                    "NO NEWS RIGHT NOW.".into()
-                }
-            }
-            TalkChoice::Chitchat => {
-                if let Some((msg_id, unlock)) = assets.dialogue.chitchat_for(npc_id, self.char_idx) {
-                    if let Some(t) = unlock {
-                        self.unlock_topic(t);
-                    }
-                    assets.messages.format(msg_id, Some(&speaker)).unwrap_or_default()
-                } else {
-                    "NOT MUCH TO SAY.".into()
-                }
-            }
-            TalkChoice::Topic(tid) => {
-                if let Some(tr) = assets.dialogue.topic_response(npc_id, tid) {
-                    if let Some(u) = tr.unlock_topic {
-                        self.unlock_topic(u);
-                    }
-                    assets.messages.format(tr.msg_id, Some(&speaker)).unwrap_or_default()
-                } else {
-                    let tname = assets.dialogue.noun(tid, false).unwrap_or_else(|| "that".into());
-                    format!("I DON'T KNOW MUCH ABOUT {tname}.")
-                }
-            }
-        };
-
-        let choices = self.build_talk_choices(npc_id, assets);
-        if let ActivePanel::Talk(ts) = &mut self.panel {
-            ts.speech = new_speech;
-            ts.speech_scroll = 0;
-            ts.choices = choices;
-            ts.selected = ts.selected.min(ts.choices.len().saturating_sub(1));
-        }
-    }
-
-    fn open_inventory(&mut self) {
-        self.panel = ActivePanel::Inventory { selected: 0 };
-    }
-
-    fn open_use(&mut self, assets: &Assets) {
-        if self.carried_items(assets).is_empty() {
-            let msg = assets.messages.format(9, None).unwrap_or_else(|| "YOU'RE NOT CARRYING ANYTHING.".into());
-            self.set_notice(msg, 3);
-        } else {
-            self.panel = ActivePanel::Use { selected: 0 };
-        }
-    }
-
-    fn use_carried_item(&mut self, list_idx: usize, assets: &Assets) {
-        let carried = self.carried_items(assets);
-        let Some(&(item_type, _qty, ref name)) = carried.get(list_idx) else { return };
-        let name = name.clone();
-        let cat = self.item_types.get(item_type as usize).map_or(0, |d| d.category);
-        let lower = name.to_ascii_lowercase();
-        if cat == 2 || cat == 3 || lower.contains("med") || lower.contains("food") || lower.contains("water") || lower.contains("herb") || lower.contains("canteen") || lower.contains("jug") {
-            let before = self.hp;
-            self.hp = (self.hp + 8).min(self.max_hp);
-            let healed = self.hp - before;
-            if let Some(def) = self.item_types.get_mut(item_type as usize) {
-                def.carried_qty = def.carried_qty.saturating_sub(1);
-            }
-            self.set_notice(format!("USED {name} (+{healed} HP)"), 3);
-        } else {
-            self.set_notice(format!("READIED {name}."), 3);
-        }
-        self.panel = ActivePanel::None;
-    }
-
-    fn drop_carried_item(&mut self, list_idx: usize, assets: &Assets) {
-        let carried = self.carried_items(assets);
-        let Some(&(item_type, _, ref name)) = carried.get(list_idx) else { return };
-        let name = name.clone();
-        if let Some(def) = self.item_types.get_mut(item_type as usize) {
-            if def.carried_qty == 0 {
-                return;
-            }
-            def.carried_qty -= 1;
-        }
-        self.world_items.push(WorldItem {
-            owner: 0xff,
-            flags_or_qty: 1,
-            item_type,
-            building_id: self.player.building_id,
-            floor: self.player.floor as u8,
-            layer: self.player.layer,
-            cell_x: self.player.cell_x as i16,
-            cell_y: self.player.cell_y as i16,
-        });
-        self.set_notice(format!("DROPPED {name}."), 3);
-    }
-
-    fn pickup_nearby_item(&mut self, assets: &Assets) {
-        let found = self
-            .world_items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| it.is_on_ground() && it.layer == self.player.layer && it.building_id == self.player.building_id && it.floor as usize == self.player.floor)
-            .map(|(idx, it)| {
-                let d = (it.cell_x as i32 - self.player.cell_x).abs() + (it.cell_y as i32 - self.player.cell_y).abs();
-                (d, idx, it.item_type)
-            })
-            .filter(|&(d, _, _)| d <= 4)
-            .min_by_key(|&(d, _, _)| d);
-
-        if let Some((_, idx, itype)) = found {
-            self.world_items[idx].owner = 0xfe;
-            if let Some(def) = self.item_types.get_mut(itype as usize) {
-                def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
-            }
-            let name = self.item_display_name(itype, false, assets);
-            self.set_notice(format!("PICKED UP {name}."), 3);
-        } else {
-            self.set_notice("NOTHING NEARBY TO PICK UP.", 2);
-        }
-    }
-
-    fn open_examine(&mut self, assets: &Assets) {
-        let mut targets = Vec::new();
-        for (idx, it) in self.world_items.iter().enumerate() {
-            if !it.is_on_ground() || it.layer != self.player.layer || it.building_id != self.player.building_id || it.floor as usize != self.player.floor {
-                continue;
-            }
-            let d = (it.cell_x as i32 - self.player.cell_x).abs() + (it.cell_y as i32 - self.player.cell_y).abs();
-            if d <= 8 {
-                let name = self.item_display_name(it.item_type, false, assets);
-                targets.push(ExamineTarget::GroundItem { world_idx: idx, item_type: it.item_type, label: format!("ITEM: {name}") });
-            }
-        }
-        for npc in &self.npcs {
-            if npc.layer != self.player.layer || npc.building_id != self.player.building_id || npc.floor != self.player.floor {
-                continue;
-            }
-            let d = (npc.cell_x - self.player.cell_x).abs() + (npc.cell_y - self.player.cell_y).abs();
-            if d <= 10 {
-                let name = self.npc_display_name(npc.npc_id, assets);
-                targets.push(ExamineTarget::Npc { npc_id: npc.npc_id, label: format!("NPC: {name}"), dist: d });
-            }
-        }
-        if self.player.building_id.is_none() {
-            for mon in &self.monsters {
-                if mon.layer != self.player.layer {
-                    continue;
-                }
-                let d = (mon.cell_x - self.player.cell_x).abs() + (mon.cell_y - self.player.cell_y).abs();
-                if d <= 12 {
-                    let name = assets.dialogue.monster_name(mon.monster_type);
-                    targets.push(ExamineTarget::Monster { monster_type: mon.monster_type, label: format!("FOE: {name}"), dist: d });
-                }
-            }
-        }
-
-        if targets.is_empty() {
-            let msg = assets.messages.format(6, None).unwrap_or_else(|| "THERE'S NOTHING TO EXAMINE.".into());
-            self.set_notice(msg, 3);
-        } else {
-            self.panel = ActivePanel::Examine { targets, selected: 0 };
-        }
-    }
-
-    fn open_options(&mut self) {
-        self.panel = ActivePanel::Options { selected: 0 };
-    }
-
-    fn options_labels(&self) -> Vec<String> {
-        vec![
-            "REST / ADVANCE TIME".into(),
-            if self.wimp_mode { "DIFFICULTY: WIMP MODE".into() } else { "DIFFICULTY: WARRIOR MODE".into() },
-            if self.show_debug { "DEBUG OVERLAY: ON".into() } else { "DEBUG OVERLAY: OFF".into() },
-            "CHARACTER SELECT".into(),
-            "SAVE / LOAD (NEXT PASS)".into(),
-            "QUIT GAME".into(),
-        ]
-    }
-
-    fn activate_option(&mut self, idx: usize, assets: &Assets) {
-        match idx {
-            0 => {
-                self.hp = self.max_hp;
-                let next = self.day_phase.next();
-                self.set_day_phase(next, assets, false);
-                let msg = assets.messages.format(17, None).unwrap_or_else(|| "YOU REST AND AWAKE REFRESHED.".into());
-                self.panel = ActivePanel::None;
-                self.set_notice(msg, 4);
-            }
-            1 => {
-                self.wimp_mode = !self.wimp_mode;
-            }
-            2 => {
-                self.show_debug = !self.show_debug;
-            }
-            3 => {
-                self.panel = ActivePanel::None;
-                self.char_select_cursor = self.char_idx;
-                self.mode = Mode::CharSelect;
-            }
-            4 => {
-                self.panel = ActivePanel::None;
-                self.set_notice("SAVE/LOAD COMING IN NEXT PASS.", 3);
-            }
-            5 => {
-                self.should_quit = true;
-            }
-            _ => {}
-        }
     }
 
     fn tick_world(&mut self, assets: &Assets) {
@@ -1202,42 +1136,46 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
     }
 }
 
-fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8], vx: usize, vy: usize, vw: usize, vh: usize) {
+fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
+    let Some(vwin) = &assets.vwin else { return };
     match &state.panel {
-        ActivePanel::None => {
-            if !state.game_notice.is_empty() && Instant::now() <= state.notice_until {
-                ui::draw_crt_notice(&assets.font, rgb, &state.game_notice, vx, vy, vw, vh);
+        ActivePanel::None => {}
+        ActivePanel::Message(msg) => {
+            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, msg);
+        }
+        ActivePanel::Inventory => {
+            let lines = state.inventory_lines(assets);
+            ui::draw_vwin_inventory(rgb, vwin, &assets.vpal, &assets.font, &lines);
+        }
+        ActivePanel::Talk(ts) => match ts.stage {
+            TalkStage::MainMenu => {
+                let prompt = assets.messages.format_subs(3, Some(&ts.npc_name), None, None).unwrap_or_else(|| format!("What do you say to {}?", ts.npc_name));
+                let choices = state.talk_main_choices(assets);
+                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected);
             }
-        }
-        ActivePanel::Talk(ts) => {
-            let opt_labels: Vec<String> = ts.choices.iter().map(|(l, _)| l.clone()).collect();
-            ui::draw_talk_panel(&assets.font, rgb, &ts.speaker_name, &ts.speech, ts.speech_scroll, &opt_labels, ts.selected, vx, vy, vw, vh);
-        }
-        ActivePanel::Inventory { selected } => {
-            let items: Vec<(u8, String)> = state.carried_items(assets).into_iter().map(|(t, _, n)| (t, n)).collect();
-            ui::draw_inventory_panel(&assets.font, &assets.vpal, assets.vobj.as_ref(), rgb, CHAR_NAMES[state.char_idx], state.hp, state.max_hp, state.day_phase, &items, *selected, vx, vy, vw, vh);
-        }
-        ActivePanel::Examine { targets, selected } => {
-            let prompt = assets.messages.format(5, None).unwrap_or_else(|| "EXAMINE".into());
-            let labels: Vec<String> = targets
-                .iter()
-                .map(|t| match t {
-                    ExamineTarget::Npc { label, .. } => label.clone(),
-                    ExamineTarget::Monster { label, .. } => label.clone(),
-                    ExamineTarget::GroundItem { label, .. } => label.clone(),
-                })
-                .collect();
-            ui::draw_menu_panel(&assets.font, rgb, "EXAMINE", &prompt, &labels, *selected, "ENT:TAKE/INFO ESC:OUT", vx, vy, vw, vh);
+            TalkStage::TopicMenu => {
+                let prompt = assets.messages.format(4, None).unwrap_or_else(|| "What do you want to talk about?".into());
+                let choices: Vec<String> = state.talk_topic_choices(assets).into_iter().map(|(l, _)| l).collect();
+                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected);
+            }
+            TalkStage::Message => {
+                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &ts.message);
+            }
+        },
+        ActivePanel::Examine { selected } => {
+            let prompt = assets.messages.format(5, None).unwrap_or_else(|| "What do you want to examine?".into());
+            let labels: Vec<String> = state.carried_items(assets).into_iter().map(|(_, _, n)| n).collect();
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
         }
         ActivePanel::Use { selected } => {
-            let prompt = assets.messages.format(14, None).unwrap_or_else(|| "USE ITEM".into());
+            let prompt = assets.messages.format(14, None).unwrap_or_else(|| "What would you like to use?".into());
             let labels: Vec<String> = state.carried_items(assets).into_iter().map(|(_, _, n)| n).collect();
-            ui::draw_menu_panel(&assets.font, rgb, "USE ITEM", &prompt, &labels, *selected, "ENTER:USE  ESC:OUT", vx, vy, vw, vh);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
         }
         ActivePanel::Options { selected } => {
-            let prompt = assets.messages.format(15, None).unwrap_or_else(|| "GAME OPTIONS".into());
-            let labels = state.options_labels();
-            ui::draw_menu_panel(&assets.font, rgb, "OPTIONS", &prompt, &labels, *selected, "ENTER:PICK ESC:OUT", vx, vy, vw, vh);
+            let prompt = assets.messages.format(15, None).unwrap_or_else(|| "Which game option?".into());
+            let labels = state.options_labels(assets);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
         }
     }
 }
@@ -1256,7 +1194,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 48, 186, "PRESS ENTER TO BEGIN", [255, 224, 96], Some([0, 0, 0]));
         }
         Mode::CharSelect => {
-            ui::render_char_select(&assets.font, &assets.vpal, assets.vday[0].as_ref(), &assets.pcs, state.char_select_cursor, state.title_tick, rgb);
+            ui::render_char_select(rgb, assets.title1.as_ref(), assets.intro.as_ref(), &assets.tpal, &assets.intropal, &assets.font, &assets.dialogue, state.char_select_cursor);
         }
         Mode::TvTitle => {
             let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
@@ -1268,56 +1206,40 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 28, 78, "ENTER: SELECT HERO", [208, 224, 240], Some([0, 0, 0]));
         }
         Mode::World => {
-            let map = &assets.maps[state.player.layer as usize];
-            let overlay = state.player.building_id.and_then(|id| assets.buildings.hut(id)).map(|h| h.overlay(state.player.floor));
-            let active_debug = if state.show_debug && !state.debug_msg.is_empty() && Instant::now() <= state.debug_until { Some(state.debug_msg.as_str()) } else { None };
-            let loc = match state.player.building_id {
-                Some(id) => format!("{} BLD#{} ({},{}) {} HP:{}/{}", CHAR_NAMES[state.char_idx], id, state.player.cell_x, state.player.cell_y, state.day_phase.label(), state.hp, state.max_hp),
-                None => format!("{} ({},{}) {} HP:{}/{}", CHAR_NAMES[state.char_idx], state.player.cell_x, state.player.cell_y, state.day_phase.label(), state.hp, state.max_hp),
-            };
-            let header = if state.free_cam { format!("{} [FREE]", LAYER_NAMES[state.player.layer as usize]) } else { LAYER_NAMES[state.player.layer as usize].to_string() };
+            let (vx, vy, vw, vh) = if state.show_hud { (TV_X, TV_Y, TV_W, TV_H) } else { (0, 0, SCREEN_W, SCREEN_H) };
+            let left = state.cam_x - (vw as i32) / 2;
+            let top = state.cam_y - (vh as i32) / 2;
 
             if state.show_hud {
-                // 1. Populux TV bezel + VDAY sky/horizon + VBOT health bottle meter
                 let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
                 let vday_idx = state.day_phase.vday_file_index(state.player.layer);
                 if let Some(vday) = &assets.vday[vday_idx] {
                     let _ = vday.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
                 }
                 if let Some(vbot) = &assets.vbot {
-                    ui::draw_vbot_meter(vbot, &assets.vpal, rgb, state.hp, state.max_hp);
+                    ui::draw_vbot_meter(rgb, vbot, &assets.vpal, &assets.dialogue, state.char_idx, state.hp);
                 }
-                if let Some(btn) = state.panel.active_button() {
-                    ui::draw_button_highlight(rgb, btn);
-                }
+            }
 
-                // 2. Game viewport inside TV CRT (kept at slightly larger 198x118 size)
-                let left = state.cam_x - (TV_W as i32 / 2);
-                let top = state.cam_y - (TV_H as i32 / 2);
-                map.render_viewport_with_overlay_rgb(&assets.vpal, left, top, overlay.as_ref(), rgb, SCREEN_W, SCREEN_H, TV_X, TV_Y, TV_W, TV_H);
-                render_world_entities(assets, state, rgb, left, top, TV_X, TV_Y, TV_W, TV_H);
-                render_active_panel(assets, state, rgb, TV_X, TV_Y, TV_W, TV_H);
+            let map = &assets.maps[state.player.layer as usize];
+            let overlay = state.player.building_id.and_then(|id| assets.buildings.huts.get(id)).and_then(|o| o.as_ref()).map(|b| b.overlay(state.player.floor));
+            map.render_viewport_with_overlay_rgb(&assets.vpal, left, top, overlay.as_ref(), rgb, SCREEN_W, SCREEN_H, vx, vy, vw, vh);
+            render_world_entities(assets, state, rgb, left, top, vx, vy, vw, vh);
 
-                // 3. Debug overlay (OFF by default; toggle with F3 or Options)
-                if state.show_debug {
-                    assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 18, 18, &header, [255, 232, 128], Some([0, 0, 0]));
-                    if let Some(msg) = active_debug {
-                        assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 18, 122, msg, [255, 160, 96], Some([0, 0, 0]));
-                    }
-                    assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 8, 188, &loc, [255, 232, 128], Some([0, 0, 0]));
-                }
-            } else {
-                let left = state.cam_x - (SCREEN_W as i32 / 2);
-                let top = state.cam_y - (SCREEN_H as i32 / 2);
-                map.render_viewport_with_overlay_rgb(&assets.vpal, left, top, overlay.as_ref(), rgb, SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H);
-                render_world_entities(assets, state, rgb, left, top, 0, 0, SCREEN_W, SCREEN_H);
-                render_active_panel(assets, state, rgb, 16, 12, SCREEN_W - 32, SCREEN_H - 24);
-                if state.show_debug {
-                    assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 6, 6, &header, [255, 232, 128], Some([0, 0, 0]));
-                    if let Some(msg) = active_debug {
-                        assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 6, 178, msg, [255, 160, 96], Some([0, 0, 0]));
-                    }
-                    assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 6, 189, &loc, [255, 232, 128], Some([0, 0, 0]));
+            render_active_panel(assets, state, rgb);
+
+            if state.show_debug {
+                let mode_tag = if state.free_cam { "FREE" } else { "WALK" };
+                let bld_tag = match state.player.building_id {
+                    Some(id) => format!(" B{id}F{}", state.player.floor),
+                    None => String::new(),
+                };
+                let label = format!("{} {} {}", LAYER_NAMES[state.player.layer as usize], state.day_phase.label(), mode_tag);
+                let coords = format!("CELL {},{}{bld_tag} HP:{}/{}", state.player.cell_x, state.player.cell_y, state.hp, state.max_hp);
+                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, vy as i32 + 2, &label, [255, 255, 192], Some([0, 0, 0]));
+                assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, vy as i32 + 12, &coords, [192, 232, 255], Some([0, 0, 0]));
+                if !state.debug_msg.is_empty() && Instant::now() <= state.debug_until {
+                    assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, vx as i32 + 2, (vy + vh) as i32 - 10, &state.debug_msg, [255, 200, 128], Some([0, 0, 0]));
                 }
             }
         }
@@ -1326,148 +1248,114 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
 
 fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
     let carried_len = state.carried_items(assets).len();
-    let opts_len = state.options_labels().len();
+    let opts_len = state.options_labels(assets).len();
+    let talk_main_len = state.talk_main_choices(assets).len();
+    let talk_topic_len = state.talk_topic_choices(assets).len();
+
     match &mut state.panel {
         ActivePanel::None => {}
-        ActivePanel::Talk(ts) => match kc {
-            Keycode::Escape => state.panel = ActivePanel::None,
+        ActivePanel::Message(_) => match kc {
+            Keycode::Escape | Keycode::Return | Keycode::Space => state.panel = ActivePanel::None,
+            _ => {}
+        },
+        ActivePanel::Inventory => match kc {
+            Keycode::Escape | Keycode::I | Keycode::Return | Keycode::Space => state.panel = ActivePanel::None,
+            _ => {}
+        },
+        ActivePanel::Talk(ts) => match ts.stage {
+            TalkStage::Message => match kc {
+                Keycode::Escape => state.panel = ActivePanel::None,
+                Keycode::Return | Keycode::Space => state.activate_talk_choice(assets),
+                _ => {}
+            },
+            TalkStage::MainMenu => match kc {
+                Keycode::Escape => state.panel = ActivePanel::None,
+                Keycode::Up | Keycode::W => {
+                    if ts.selected > 0 {
+                        ts.selected -= 1;
+                    }
+                }
+                Keycode::Down | Keycode::S => {
+                    if ts.selected + 1 < talk_main_len {
+                        ts.selected += 1;
+                    }
+                }
+                Keycode::Return | Keycode::Space => state.activate_talk_choice(assets),
+                _ => {}
+            },
+            TalkStage::TopicMenu => match kc {
+                Keycode::Escape => {
+                    ts.stage = TalkStage::MainMenu;
+                    ts.selected = 0;
+                }
+                Keycode::Up | Keycode::W => {
+                    if ts.selected > 0 {
+                        ts.selected -= 1;
+                    }
+                }
+                Keycode::Down | Keycode::S => {
+                    if ts.selected + 1 < talk_topic_len {
+                        ts.selected += 1;
+                    }
+                }
+                Keycode::Return | Keycode::Space => state.activate_talk_choice(assets),
+                _ => {}
+            },
+        },
+        ActivePanel::Examine { selected } => match kc {
+            Keycode::Escape | Keycode::E => state.panel = ActivePanel::None,
             Keycode::Up | Keycode::W => {
-                if ts.selected > 0 {
-                    ts.selected -= 1;
+                if *selected > 0 {
+                    *selected -= 1;
                 }
             }
             Keycode::Down | Keycode::S => {
-                if ts.selected + 1 < ts.choices.len() {
-                    ts.selected += 1;
+                if *selected + 1 < carried_len {
+                    *selected += 1;
                 }
             }
-            Keycode::Space | Keycode::PageDown => {
-                ts.speech_scroll = ts.speech_scroll.saturating_add(4);
-            }
-            Keycode::PageUp => {
-                ts.speech_scroll = 0;
-            }
-            Keycode::Return => {
-                state.activate_talk_choice(assets);
+            Keycode::Return | Keycode::Space => {
+                let sel = *selected;
+                state.examine_carried_item(sel, assets);
             }
             _ => {}
         },
-        ActivePanel::Inventory { selected } => {
-            let len = carried_len;
-            match kc {
-                Keycode::Escape | Keycode::I => state.panel = ActivePanel::None,
-                Keycode::Up | Keycode::W => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
+        ActivePanel::Use { selected } => match kc {
+            Keycode::Escape | Keycode::U => state.panel = ActivePanel::None,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
                 }
-                Keycode::Down | Keycode::S => {
-                    if *selected + 1 < len {
-                        *selected += 1;
-                    }
-                }
-                Keycode::Return | Keycode::U => {
-                    let sel = *selected;
-                    state.use_carried_item(sel, assets);
-                }
-                Keycode::D => {
-                    let sel = *selected;
-                    state.drop_carried_item(sel, assets);
-                    let new_len = state.carried_items(assets).len();
-                    if let ActivePanel::Inventory { selected } = &mut state.panel {
-                        *selected = (*selected).min(new_len.saturating_sub(1));
-                    }
-                }
-                _ => {}
             }
-        }
-        ActivePanel::Examine { targets, selected } => {
-            let len = targets.len();
-            match kc {
-                Keycode::Escape | Keycode::E => state.panel = ActivePanel::None,
-                Keycode::Up | Keycode::W => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
+            Keycode::Down | Keycode::S => {
+                if *selected + 1 < carried_len {
+                    *selected += 1;
                 }
-                Keycode::Down | Keycode::S => {
-                    if *selected + 1 < len {
-                        *selected += 1;
-                    }
-                }
-                Keycode::Return | Keycode::G => {
-                    let chosen = targets.get(*selected).cloned();
-                    state.panel = ActivePanel::None;
-                    if let Some(t) = chosen {
-                        match t {
-                            ExamineTarget::GroundItem { world_idx, item_type, .. } => {
-                                state.world_items[world_idx].owner = 0xfe;
-                                if let Some(def) = state.item_types.get_mut(item_type as usize) {
-                                    def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
-                                }
-                                let desc = state
-                                    .item_types
-                                    .get(item_type as usize)
-                                    .and_then(|d| assets.messages.format(d.examine_msg_id as usize, None))
-                                    .unwrap_or_else(|| format!("PICKED UP {}.", state.item_display_name(item_type, false, assets)));
-                                state.set_notice(desc, 4);
-                            }
-                            ExamineTarget::Npc { npc_id, label, dist } => {
-                                let n_topics = assets.dialogue.npc_topics(npc_id).len();
-                                state.set_notice(format!("{label} ({dist} CELLS, {n_topics} TOPICS). PRESS T TO TALK."), 4);
-                            }
-                            ExamineTarget::Monster { monster_type, label, dist } => {
-                                let spec = monster_anim_spec(monster_type);
-                                state.set_notice(format!("{label} ({dist} CELLS, HP ~{}).", spec.base_hp), 4);
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
-        }
-        ActivePanel::Use { selected } => {
-            let len = carried_len;
-            match kc {
-                Keycode::Escape | Keycode::U => state.panel = ActivePanel::None,
-                Keycode::Up | Keycode::W => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
-                }
-                Keycode::Down | Keycode::S => {
-                    if *selected + 1 < len {
-                        *selected += 1;
-                    }
-                }
-                Keycode::Return => {
-                    let sel = *selected;
-                    state.use_carried_item(sel, assets);
-                }
-                _ => {}
+            Keycode::Return | Keycode::Space => {
+                let sel = *selected;
+                state.use_carried_item(sel, assets);
             }
-        }
-        ActivePanel::Options { selected } => {
-            let len = opts_len;
-            match kc {
-                Keycode::Escape | Keycode::O => state.panel = ActivePanel::None,
-                Keycode::Up | Keycode::W => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
+            _ => {}
+        },
+        ActivePanel::Options { selected } => match kc {
+            Keycode::Escape | Keycode::O => state.panel = ActivePanel::None,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
                 }
-                Keycode::Down | Keycode::S => {
-                    if *selected + 1 < len {
-                        *selected += 1;
-                    }
-                }
-                Keycode::Return => {
-                    let sel = *selected;
-                    state.activate_option(sel, assets);
-                }
-                _ => {}
             }
-        }
+            Keycode::Down | Keycode::S => {
+                if *selected + 1 < opts_len {
+                    *selected += 1;
+                }
+            }
+            Keycode::Return | Keycode::Space => {
+                let sel = *selected;
+                state.activate_option(sel, assets);
+            }
+            _ => {}
+        },
     }
 }
 
@@ -1573,15 +1461,13 @@ fn run() -> Result<(), String> {
         rng_state: 0x1990_0bad,
         item_types,
         world_items,
-        known_topics: Vec::new(),
+        known_topics: assets.gam.as_ref().map(|g| g.known_topics.iter().map(|&v| v as usize).collect()).unwrap_or_default(),
         npcs: Vec::new(),
         monsters: Vec::new(),
         panel: ActivePanel::None,
         title_tick: 0,
         debug_msg: String::new(),
         debug_until: Instant::now(),
-        game_notice: String::new(),
-        notice_until: Instant::now(),
         should_quit: false,
     };
     state.sync_cam_to_player();
@@ -1598,8 +1484,25 @@ fn run() -> Result<(), String> {
     if let Some(sp) = cli.startup_panel {
         match sp {
             StartupPanel::Talk => state.open_talk(&assets),
+            StartupPanel::TalkTopics => {
+                state.open_talk(&assets);
+                if matches!(state.panel, ActivePanel::Talk(_)) {
+                    state.activate_talk_choice(&assets);
+                }
+            }
+            StartupPanel::TalkReply => {
+                state.open_talk(&assets);
+                if matches!(state.panel, ActivePanel::Talk(_)) {
+                    state.activate_talk_choice(&assets);
+                    state.activate_talk_choice(&assets);
+                }
+            }
             StartupPanel::Inventory => state.open_inventory(),
             StartupPanel::Examine => state.open_examine(&assets),
+            StartupPanel::ExamineDesc => {
+                state.open_examine(&assets);
+                state.examine_carried_item(0, &assets);
+            }
             StartupPanel::Use => state.open_use(&assets),
             StartupPanel::Options => state.open_options(),
         }
@@ -1671,7 +1574,10 @@ fn run() -> Result<(), String> {
                         Keycode::Num2 => state.char_select_cursor = 1,
                         Keycode::Num3 => state.char_select_cursor = 2,
                         Keycode::Return | Keycode::Space => {
-                            state.char_idx = state.char_select_cursor;
+                            let (vpc_idx, _) = CHAR_SELECT_ORDER[state.char_select_cursor % 3];
+                            state.char_idx = vpc_idx;
+                            state.max_hp = assets.dialogue.max_hp_for_char(vpc_idx);
+                            state.hp = state.max_hp;
                             state.mode = Mode::World;
                         }
                         _ => {}

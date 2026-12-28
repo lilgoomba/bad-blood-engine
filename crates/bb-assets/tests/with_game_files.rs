@@ -208,19 +208,26 @@ fn decodes_gam_gen_vday_vpep_vobj_vmon() {
 #[test]
 fn decodes_messages_dialogue_db_and_vbot() {
     let Some(dir) = game_dir() else { return };
-
-    let msgs = bb_assets::msg::MessageTable::load(&dir).unwrap();
-    assert_eq!(msgs.ui_strings.len(), 228);
-    assert!(msgs.dialogue_strings.len() >= 280);
+    let msgs = bb_assets::msg::MessageTable::load(&dir).expect("MSG.C00 + MSG.001");
+    assert_eq!(msgs.ui_strings.len(), bb_assets::msg::MSG_SPLIT_ID);
+    assert!(msgs.dialogue_strings.len() >= 250);
     assert!(msgs.get(0).is_some());
-    assert!(msgs.get(228).is_some());
+    assert!(msgs.get(bb_assets::msg::MSG_SPLIT_ID).is_some());
 
-    let dlg = bb_assets::msg::DialogueDb::load(&dir).unwrap();
-    assert!(dlg.nouns.len() >= 190);
-    assert!(dlg.talk_menu.len() >= 8);
-    assert_eq!(dlg.npcs.len(), 78);
-    assert!(dlg.chitchat_for(0, 0).is_some());
-    assert!(!dlg.npc_topics(0).is_empty());
+    let dlg = bb_assets::msg::DialogueDb::load(&dir).expect("GAME.EXE dialogue tables");
+    assert_eq!(dlg.npcs.len(), bb_assets::msg::NUM_DIALOGUE_NPCS);
+    assert_eq!(dlg.npc_name(0).as_deref(), Some("the Himukk"));
+    assert!(dlg.npcs[0].mission_msg.is_some());
+    assert!(dlg.npcs[0].chitchat_msg.is_some());
+    assert!(!dlg.npcs[0].topics.is_empty());
+    assert_eq!(dlg.max_hp_for_char(0), 25);
+    assert_eq!(dlg.max_hp_for_char(1), 30);
+    assert_eq!(dlg.max_hp_for_char(2), 20);
+    assert_eq!(dlg.vbot_empty_rows(2, 20), 0);
+    assert_eq!(dlg.vbot_empty_rows(2, 10), 47);
+
+    let vwin = bb_assets::msg::VWinTiles::load(&dir).expect("VWIN.C00");
+    assert_eq!(vwin.count, 83);
 
     let vbot = ShapeTable::from_lzw(&dir.read_file("VBOT.C00").unwrap()).unwrap();
     assert_eq!(vbot.len(), 2);

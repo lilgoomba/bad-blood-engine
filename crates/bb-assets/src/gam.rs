@@ -110,8 +110,10 @@ pub struct ItemTypeDef {
     pub carried_qty: u16,
     /// Unified `MSG.C00` examine description message ID (`+11..13`).
     pub examine_msg_id: u16,
-    /// Remaining unverified words (`+13..17`).
-    pub unknown_tail: [u8; 4],
+    /// Unified `MSG.C00` use description message ID (`+13..15`).
+    pub use_msg_id: u16,
+    /// Remaining unverified word (`+15..17`).
+    pub unknown_tail: [u8; 2],
 }
 
 /// One world/inventory item record from `GAM+628..2198` (`DS:0x7dfb`, 157 x 10 bytes).
@@ -241,6 +243,7 @@ pub struct TriggerZone {
 #[derive(Clone, Debug)]
 pub struct GameState {
     pub save_name: String,
+    pub known_topics: Vec<u16>,
     pub item_types: Vec<ItemTypeDef>,
     pub world_items: Vec<WorldItem>,
     pub item_templates: Vec<ItemTemplateRaw>,
@@ -285,8 +288,6 @@ impl GameState {
         let mut item_types = Vec::with_capacity(NUM_ITEM_TYPES);
         for i in 0..NUM_ITEM_TYPES {
             let off = 16 + i * 17;
-            let mut tail = [0u8; 4];
-            tail.copy_from_slice(&raw[off + 13..off + 17]);
             item_types.push(ItemTypeDef {
                 category: raw[off],
                 unknown_01: raw[off + 1],
@@ -296,7 +297,8 @@ impl GameState {
                 max_qty: read_u16(raw, off + 7),
                 carried_qty: read_u16(raw, off + 9),
                 examine_msg_id: read_u16(raw, off + 11),
-                unknown_tail: tail,
+                use_msg_id: read_u16(raw, off + 13),
+                unknown_tail: [raw[off + 15], raw[off + 16]],
             });
         }
 
@@ -405,8 +407,32 @@ impl GameState {
             triggers.push(TriggerZone { raw: buf });
         }
 
+        let mut known_topics = Vec::new();
+        let mut toff = 5345;
+        while toff + 2 <= 5445 {
+            let v = read_u16(raw, toff);
+            if v == 0xffff || v == 0 {
+                break;
+            }
+            known_topics.push(v & 0x7fff);
+            toff += 2;
+        }
+
         Ok(Self {
             save_name,
+            known_topics: {
+                let mut kt = Vec::new();
+                let mut toff = 5345;
+                while toff + 2 <= 5445 {
+                    let v = read_u16(raw, toff);
+                    if v == 0xffff || v == 0 {
+                        break;
+                    }
+                    kt.push(v & 0x7fff);
+                    toff += 2;
+                }
+                kt
+            },
             item_types,
             world_items,
             item_templates,
