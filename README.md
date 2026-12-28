@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.7 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.8 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -65,7 +65,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.7-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.8-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -90,7 +90,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.7-x86_64.AppImage` is in `~/games`
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.7 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.8 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

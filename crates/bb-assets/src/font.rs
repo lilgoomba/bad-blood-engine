@@ -55,3 +55,50 @@ fn put_rgb(dst: &mut [u8], dst_w: usize, dst_h: usize, x: i32, y: i32, rgb: [u8;
         dst[idx + 2] = rgb[2];
     }
 }
+
+/// Proportional intro font from `BADBLOOD.SET`, used by `BADB.EXE`.
+///
+/// Layout:
+/// - `u16` glyph height
+/// - 256 width bytes at offset 4
+/// - glyph offset low bytes at `0x104`, high bytes at `0x204`
+/// - each glyph is `width * height` bytes, nonzero pixels are ink
+#[derive(Clone, Debug)]
+pub struct IntroFont {
+    pub height: usize,
+    widths: [u8; 256],
+    offsets: [usize; 256],
+    data: Vec<u8>,
+}
+
+impl IntroFont {
+    pub fn parse(data: Vec<u8>) -> Result<Self> {
+        if data.len() < 0x304 {
+            return Err(AssetError::InvalidFormat("BADBLOOD.SET shorter than font header".into()));
+        }
+        let height = u16::from_le_bytes([data[0], data[1]]) as usize;
+        if height == 0 || height > 64 {
+            return Err(AssetError::InvalidFormat(format!("invalid intro font height {height}")));
+        }
+        let mut widths = [0u8; 256];
+        widths.copy_from_slice(&data[4..4 + 256]);
+        let mut offsets = [0usize; 256];
+        for i in 0..256 {
+            offsets[i] = data[0x104 + i] as usize | ((data[0x204 + i] as usize) << 8);
+        }
+        Ok(Self { height, widths, offsets, data })
+    }
+
+    pub fn width(&self, ch: u8) -> usize {
+        self.widths[ch as usize] as usize
+    }
+
+    pub fn ink(&self, ch: u8, x: usize, y: usize) -> bool {
+        let w = self.width(ch);
+        if x >= w || y >= self.height {
+            return false;
+        }
+        let off = self.offsets[ch as usize] + y * w + x;
+        self.data.get(off).copied().unwrap_or(0) != 0
+    }
+}

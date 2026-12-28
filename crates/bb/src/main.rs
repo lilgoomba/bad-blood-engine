@@ -285,6 +285,19 @@ fn print_help() {
     println!("  ESC            Close panel / Quit");
 }
 
+/// Loads the character-select prompt from the user's `BADB.EXE`.
+/// Embedded NUL separators are dropped; the text ends at the `%P` marker.
+fn extract_char_select_prompt(badb: &[u8]) -> Vec<u8> {
+    let needle = b"Hmmm,";
+    let Some(hit) = badb.windows(needle.len()).position(|w| w == needle) else {
+        return Vec::new();
+    };
+    let start = badb[..hit].iter().rposition(|&b| b == 0).map(|i| i + 1).unwrap_or(hit);
+    let rest = &badb[start..];
+    let end = rest.windows(2).position(|w| w == b"%P").unwrap_or(rest.len());
+    rest[..end].iter().copied().filter(|&b| b != 0).collect()
+}
+
 struct Assets {
     vpal: Palette,
     tpal: Palette,
@@ -293,6 +306,9 @@ struct Assets {
     title0: Option<ShapeTable>,
     title1: Option<ShapeTable>,
     intro: Option<ShapeTable>,
+    credits1: Option<ShapeTable>,
+    intro_font: Option<bb_assets::font::IntroFont>,
+    char_select_prompt: Vec<u8>,
     tv_title: ShapeTable,
     vbot: Option<ShapeTable>,
     vwin: Option<VWinTiles>,
@@ -319,6 +335,9 @@ impl Assets {
         let title0 = dir.read_file("TITLE0.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let title1 = dir.read_file("TITLE1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let intro = dir.read_file("INTRO.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let credits1 = dir.read_file("CREDITS1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let intro_font = dir.read_file("BADBLOOD.SET").ok().and_then(|b| bb_assets::font::IntroFont::parse(b).ok());
+        let char_select_prompt = dir.read_file("BADB.EXE").ok().map(|b| extract_char_select_prompt(&b)).unwrap_or_default();
         let tv_title = ShapeTable::from_lzw(&dir.read_file("VBBB.C00")?)?;
         let vbot = dir.read_file("VBOT.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let vwin = VWinTiles::load(dir).ok();
@@ -347,7 +366,33 @@ impl Assets {
             let tbl = dir.read_file(&format!("VMON.C{m:02}")).ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
             vmon.push(tbl);
         }
-        Ok(Self { vpal, tpal, intropal, font, title0, title1, intro, tv_title, vbot, vwin, vday, maps, buildings, initial, gam, gen, messages, dialogue, pcs, vpep, vobj, vmon })
+        Ok(Self {
+            vpal,
+            tpal,
+            intropal,
+            font,
+            title0,
+            title1,
+            intro,
+            credits1,
+            intro_font,
+            char_select_prompt,
+            tv_title,
+            vbot,
+            vwin,
+            vday,
+            maps,
+            buildings,
+            initial,
+            gam,
+            gen,
+            messages,
+            dialogue,
+            pcs,
+            vpep,
+            vobj,
+            vmon,
+        })
     }
 }
 
@@ -1232,7 +1277,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 48, 186, "PRESS ENTER TO BEGIN", [255, 224, 96], Some([0, 0, 0]));
         }
         Mode::CharSelect => {
-            ui::render_char_select(rgb, assets.title1.as_ref(), assets.intro.as_ref(), &assets.tpal, &assets.intropal, &assets.font, &assets.dialogue, state.char_select_cursor);
+            ui::render_char_select(rgb, assets.credits1.as_ref(), assets.intro.as_ref(), &assets.intropal, assets.intro_font.as_ref(), &assets.char_select_prompt, state.char_select_cursor);
         }
         Mode::TvTitle => {
             let _ = assets.tv_title.blit_rgb(0, &assets.vpal, rgb, SCREEN_W, SCREEN_H, 0, 0);

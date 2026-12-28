@@ -158,19 +158,13 @@ pub struct DialogueDb {
     /// Per-character `VBOT.C00` HP -> empty-rows lookup tables from `GAME.EXE` `DS:0x334a`
     /// (`0`=Dekker 0..=25, `1`=Varigg 0..=30, `2`=Jakka 0..=20).
     pub vbot_tables: [Vec<u8>; 3],
-    /// Character selection prompt text loaded at runtime from `BADB.EXE`.
-    pub char_select_prompt: String,
 }
 
 impl DialogueDb {
     /// Loads dialogue, noun, and `VBOT` tables from `GAME.EXE` (and character-select text from `BADB.EXE`).
     pub fn load(dir: &GameDir) -> Result<Self> {
         let exe = dir.read_file("GAME.EXE")?;
-        let mut db = Self::parse_game_exe(&exe)?;
-        if let Ok(badb) = dir.read_file("BADB.EXE") {
-            db.char_select_prompt = extract_badb_char_select_prompt(&badb);
-        }
-        Ok(db)
+        Self::parse_game_exe(&exe)
     }
 
     /// Parses `GAME.EXE`'s `DGROUP` dialogue, noun, NPC name, and `VBOT` tables.
@@ -252,7 +246,7 @@ impl DialogueDb {
             }
         }
 
-        Ok(Self { nouns, talk_menu, npcs, vbot_tables, char_select_prompt: String::new() })
+        Ok(Self { nouns, talk_menu, npcs, vbot_tables })
     }
 
     /// Returns the maximum HP for character index `0`=Dekker (25), `1`=Varigg (30), `2`=Jakka (20).
@@ -293,31 +287,6 @@ impl DialogueDb {
     pub fn item_name(&self, item_type: u8) -> String {
         self.noun(32 + item_type as usize, false).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("item #{item_type}"))
     }
-}
-
-/// Extracts the character selection prompt from `BADB.EXE` at runtime.
-fn extract_badb_char_select_prompt(badb: &[u8]) -> String {
-    let needle = b"Ressok says";
-    let Some(pos) = badb.windows(needle.len()).position(|w| w == needle) else {
-        return String::new();
-    };
-    let start = pos.saturating_sub(12);
-    let end = (pos + 175).min(badb.len());
-    let slice = &badb[start..end];
-    // Locate opening quote before "Hmmm," and end at "%P".
-    let q = slice.iter().position(|&b| b == b'"').unwrap_or(0);
-    let sub = &slice[q..];
-    let stop = sub.windows(2).position(|w| w == b"%P").unwrap_or(sub.len());
-    let mut out = String::new();
-    for &b in &sub[..stop] {
-        match b {
-            0 => out.push(' '),
-            b'\n' => out.push('\n'),
-            0x20..=0x7e => out.push(b as char),
-            _ => {}
-        }
-    }
-    out.trim().to_string()
 }
 
 /// Resolves `GAME.EXE`'s `&singular&plural` noun markup (e.g. `"nad&e&es"` -> `"nade"` / `"nades"`).
