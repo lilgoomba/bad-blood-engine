@@ -178,6 +178,15 @@ impl BuildingData {
 
     /// Looks up the building entrance matching `(cell_x >> 4, cell_y >> 4, layer)`,
     /// mirroring `GAME.EXE` `0961:102d`.
+    pub fn find_entrance_index(&self, layer: u8, cell_x: i32, cell_y: i32) -> Option<usize> {
+        if cell_x < 0 || cell_y < 0 {
+            return None;
+        }
+        let bx = (cell_x >> 4) as u16;
+        let by = (cell_y >> 4) as u16;
+        self.entrances.iter().position(|e| e.layer == layer && e.block_x == bx && e.block_y == by)
+    }
+
     pub fn find_entrance(&self, layer: u8, cell_x: i32, cell_y: i32) -> Option<&BuildingEntrance> {
         if cell_x < 0 || cell_y < 0 {
             return None;
@@ -366,6 +375,53 @@ pub fn find_layer_portal(layer: u8, building_id: Option<usize>, floor: usize, ce
     LAYER_PORTALS.iter().find(|p| p.src_layer == layer && p.src_building == building_id && p.src_floor == floor && cell_x >= p.x1 && cell_x < p.x2 && cell_y >= p.y1 && cell_y < p.y2)
 }
 
+/// Runtime story state for portals and locked doors.
+#[derive(Clone, Debug)]
+pub struct StoryState {
+    /// `GAM+13227` zone active words, indexed by zone id. Nonzero means the zone fires.
+    pub zone_active: [i16; 16],
+    /// `DS:0x7798`. Set when the key item (noun `0x33`, item type 22) is picked up.
+    pub has_key: bool,
+    /// `DS:0x5f8e`. Entrance index that stays locked until event `0x800a`. `0xffff` means none.
+    pub sealed_entrance: u16,
+    /// `DS:0x2c79`. Entrance 80 stays locked unless this byte is `0xfe`.
+    pub entrance80_flag: u8,
+}
+
+impl Default for StoryState {
+    fn default() -> Self {
+        Self { zone_active: [0; 16], has_key: false, sealed_entrance: 68, entrance80_flag: 0xff }
+    }
+}
+
+impl StoryState {
+    pub fn from_gam(gam: &[u8]) -> Self {
+        let mut s = Self::default();
+        if gam.len() >= 13227 + 256 {
+            for z in 0..16 {
+                let off = 13227 + z * 16 + 14;
+                s.zone_active[z] = i16::from_le_bytes([gam[off], gam[off + 1]]);
+            }
+        }
+        s
+    }
+
+    pub fn zone_is_active(&self, zone_id: u8) -> bool {
+        self.zone_active.get(zone_id as usize).copied().unwrap_or(0) != 0
+    }
+
+    /// Apply a dialogue/story event (`0x8000 | id`) that `GAME.EXE` handles in the event dispatcher.
+    pub fn apply_event(&mut self, event_id: u16) {
+        match event_id {
+            5 => self.zone_active[2] = -1,
+            6 => self.zone_active[0] = -1,
+            7 => self.zone_active[3] = -1,
+            10 => self.sealed_entrance = 0xffff,
+            _ => {}
+        }
+    }
+}
+
 /// Mutable player world position (in 8x8 cell coordinates) and interior state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerPos {
@@ -390,14 +446,24 @@ pub enum StepOutcome {
     ExitedBuilding,
     ChangedFloor(usize),
     TransitionedLayer(&'static LayerPortal),
-    Blocked { flags: u16, hazard_damage: u16 },
+    Blocked {
+        flags: u16,
+        hazard_damage: u16,
+    },
     LockedDoor(usize),
+    /// Locked door opened because the player has the key. `GAME.EXE` shows MSG.C00 195.
+    UnlockedWithKey(usize),
     OutOfBounds,
 }
 
 /// Attempts to move the player by 1 cell in `dir`, applying `GAME.EXE`'s exact cell collision,
 /// building entry/exit, interior stairs, and inter-layer portal transitions.
 pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], buildings: &BuildingData) -> StepOutcome {
+    try_step_story(pos, dir, maps, buildings, None)
+}
+
+/// Like [`try_step`], but applies story portal gating and key/lock rules when `story` is present.
+pub fn try_step_story(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], buildings: &BuildingData, story: Option<&StoryState>) -> StepOutcome {
     let map = &maps[pos.layer as usize];
     let overlay = pos.building_id.and_then(|id| buildings.hut(id)).map(|h| h.overlay(pos.floor));
 
@@ -453,10 +519,25 @@ pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], build
             let Some(ent) = buildings.find_entrance(pos.layer, px, py) else {
                 return StepOutcome::Blocked { flags, hazard_damage: 0 };
             };
-            if ent.locked {
+            let ent_idx = buildings.find_entrance_index(pos.layer, px, py);
+            let mut opened_with_key = false;
+            let locked = if let (Some(story), Some(ei)) = (story, ent_idx) {
+                if ei as u16 == story.sealed_entrance || (ei == 80 && story.entrance80_flag != 0xfe) || (!story.has_key && ent.locked) {
+                    true
+                } else {
+                    opened_with_key = story.has_key && ent.locked;
+                    false
+                }
+            } else {
+                ent.locked
+            };
+            if locked {
                 return StepOutcome::LockedDoor(ent.hut_idx);
             }
             entered_bld = Some(ent.hut_idx);
+            if opened_with_key {
+                entered_bld = Some(ent.hut_idx | 0x4000_0000);
+            }
         }
 
         // Building exit: indoors stepping South or East off a TYPE & 0x10 cell (GAME.EXE 0x038d7..0x0392a)
@@ -482,10 +563,12 @@ pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], build
     pos.cell_y = new_y;
 
     let mut outcome = StepOutcome::Moved;
-    if let Some(hut_idx) = entered_bld {
+    if let Some(raw) = entered_bld {
+        let opened_with_key = raw & 0x4000_0000 != 0;
+        let hut_idx = raw & !0x4000_0000;
         pos.building_id = Some(hut_idx);
         pos.floor = 0;
-        outcome = StepOutcome::EnteredBuilding(hut_idx);
+        outcome = if opened_with_key { StepOutcome::UnlockedWithKey(hut_idx) } else { StepOutcome::EnteredBuilding(hut_idx) };
     } else if exited_bld {
         pos.building_id = None;
         pos.floor = 0;
@@ -503,6 +586,9 @@ pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], build
 
     // Check inter-layer portal triggers (GAME.EXE 0x10956..0x109be)
     if let Some(portal) = find_layer_portal(pos.layer, pos.building_id, pos.floor, pos.cell_x, pos.cell_y) {
+        if story.is_some_and(|s| !s.zone_is_active(portal.zone_id)) {
+            return outcome;
+        }
         pos.layer = portal.dst_layer;
         pos.building_id = portal.dst_building;
         pos.floor = portal.dst_floor;

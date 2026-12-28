@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.9 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.10 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -26,6 +26,9 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
   - Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels drawn with `VWIN.C00`
   - NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE`. After a topic is chosen, the player's quoted question is shown with a speech bubble, then the NPC reply. Long message boxes page with a red `more...` prompt instead of clipping.
+  - Story-gated layer portals use the `GAM.099` zone active flags. Latest-news dialogue with NPCs 30 and 31 queues event 5 and opens the crater portal (zone 2). Topic dialogue with NPC 33 queues event 6 and activates zone 0 in Hut #27; stepping on that zone opens the Hut #27 underground portal. Topic dialogue with NPC 42 and latest-news dialogue with NPC 41 queue event 7 and open the return portal from the crater. Topic dialogue with NPC 50 queues event 10 and clears the special lock on entrance 68.
+  - Locked doors use the BLD locked flags, the key item (noun `0x33`, item type 22), and the special locks on entrances 68 and 80. A locked door shows `MSG.C00` 194. Opening one with the key shows `MSG.C00` 195. Debug layer keys `1`/`2`/`3` and free camera `F` still bypass exploration limits.
+  - Underground machinery switches (`TYPE == 0x0100`) are checked on the cell immediately north of the player after a step. The matching switch applies its patch records, which run the original patch bytecode and copy source tiles onto destination tiles. Switch messages are composed from the strings in `GAME.EXE`.
   - Exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs, wilderness monsters, ground items, directional player facing, and the day/night cycle (`VDAY.C00..03`)
   - Headless `--screenshot <file.png>` rendering for automated verification
 
@@ -35,7 +38,8 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
 - Dropping items. There is no drop key.
 - Save and load. The Options entries show "Save/Load not yet implemented."
 - Joystick. The Options entry shows "Joystick not yet implemented."
-- Story-gated portals, locked doors, and switches.
+- Zone 5 (Hut #46 to the underground) still starts inactive; the condition that activates it was not identified.
+- Entrance 80 stays locked until byte `DS:0x2c79` becomes `0xfe`; the event that sets that byte was not identified.
 
 ## Building and running
 
@@ -65,7 +69,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.9-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.10-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -90,7 +94,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.9-x86_64.AppImage` is in `~/games`
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.9 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.10 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

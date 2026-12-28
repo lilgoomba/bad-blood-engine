@@ -7,11 +7,12 @@ use bb_assets::font::Font8x8;
 use bb_assets::gam::{DayPhase, GameState, ItemTypeDef, WorldItem, PHASE_TICKS_PER_CYCLE};
 use bb_assets::gamedir::GameDir;
 use bb_assets::gen::{monster_anim_spec, vpep_file_index, MonsterGenTable, PLAYER_ANIM_SPEC};
+use bb_assets::machinery::Machinery;
 use bb_assets::map::{terrain, WorldMap, CELL_SIZE, MAP_PIXELS};
 use bb_assets::msg::{DialogueDb, MessageTable, VWinTiles};
 use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
-use bb_assets::world::{collides_with_entity, step_delta, try_step, BuildingData, Direction, InitialState, PlayerPos, StepOutcome};
+use bb_assets::world::{collides_with_entity, step_delta, try_step, try_step_story, BuildingData, Direction, InitialState, PlayerPos, StepOutcome, StoryState};
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::pixels::PixelFormatEnum;
@@ -434,6 +435,14 @@ struct LiveMonster {
     anim_tick: usize,
 }
 
+fn mission_event(npc_id: usize) -> Option<u16> {
+    match npc_id {
+        30 | 31 => Some(5),
+        41 => Some(7),
+        _ => None,
+    }
+}
+
 struct State {
     mode: Mode,
     player: PlayerPos,
@@ -472,6 +481,9 @@ struct State {
     debug_until: Instant,
 
     should_quit: bool,
+    story: StoryState,
+    machinery: Machinery,
+    maps: [WorldMap; 3],
 }
 
 impl State {
@@ -597,11 +609,17 @@ impl State {
                 let topics = self.talk_topic_choices(assets);
                 let Some((_, topic_opt)) = topics.get(ts.selected) else { return };
                 let reply = match topic_opt {
-                    None => assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.mission_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default(),
+                    None => {
+                        if let Some(ev) = mission_event(ts.npc_id) {
+                            self.story.apply_event(ev);
+                        }
+                        assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.mission_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default()
+                    }
                     Some(tid) => {
                         let rule = assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.topics.iter().find(|r| r.topic_idx as usize == *tid)).cloned();
                         if let Some(r) = rule {
                             if let Some(u) = r.unlock_topic {
+                                self.story.apply_event(u);
                                 self.unlock_topic(u as usize);
                             }
                             assets.messages.format(r.msg_id as usize, Some(player_name)).unwrap_or_default()
@@ -753,6 +771,9 @@ impl State {
             self.world_items[idx].owner = 0xfe;
             if let Some(def) = self.item_types.get_mut(itype as usize) {
                 def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
+                if def.noun_idx == 0x33 {
+                    self.story.has_key = true;
+                }
             }
             let name = self.item_display_name(itype, false, assets);
             self.panel = ActivePanel::Message(format!("Picked up {name}."));
@@ -958,7 +979,7 @@ impl State {
         }
 
         let prev_layer = self.player.layer;
-        let outcome = try_step(&mut self.player, dir, &assets.maps, &assets.buildings);
+        let outcome = try_step_story(&mut self.player, dir, &self.maps, &assets.buildings, Some(&self.story));
         self.sync_cam_to_player();
         if self.player.layer != prev_layer {
             self.rebuild_monsters(assets);
@@ -992,14 +1013,63 @@ impl State {
                     self.set_debug("BLOCKED", 2);
                 }
             }
-            StepOutcome::LockedDoor(id) => {
-                self.set_debug(format!("LOCKED DOOR (#{id})"), 3);
+            StepOutcome::LockedDoor(_) => {
+                let msg = assets.messages.format(194, None).unwrap_or_default();
+                if !msg.is_empty() {
+                    self.panel = ActivePanel::Message(msg);
+                }
+            }
+            StepOutcome::UnlockedWithKey(id) => {
+                self.step_frame = self.step_frame.wrapping_add(1);
+                let msg = assets.messages.format(195, None).unwrap_or_default();
+                if !msg.is_empty() {
+                    self.panel = ActivePanel::Message(msg);
+                }
+                let _ = id;
             }
             StepOutcome::OutOfBounds => {
                 self.set_debug("MAP EDGE", 2);
             }
         }
+        if matches!(outcome, StepOutcome::Moved | StepOutcome::EnteredBuilding(_) | StepOutcome::ExitedBuilding | StepOutcome::ChangedFloor(_) | StepOutcome::UnlockedWithKey(_)) {
+            if let Some(msg) = self.machinery.try_activate(&self.maps, self.player.layer, self.player.cell_x, self.player.cell_y, self.player.building_id) {
+                self.panel = ActivePanel::Message(msg);
+            }
+            self.check_zone0();
+        }
+        if let StepOutcome::TransitionedLayer(portal) = outcome {
+            self.on_portal(portal.zone_id);
+        }
         outcome
+    }
+
+    fn check_zone0(&mut self) {
+        if !self.story.zone_is_active(0) {
+            return;
+        }
+        let p = self.player;
+        if p.layer == 0 && p.building_id == Some(27) && p.floor == 0 && (933..935).contains(&p.cell_x) && (871..873).contains(&p.cell_y) {
+            // Zone 0 handler: enable hut #27 underground portal, disable zone 0, apply door patches.
+            self.story.zone_active[4] = -1;
+            self.story.zone_active[0] = 0;
+            self.machinery.apply_ds(0x3df9, 0);
+            self.machinery.apply_ds(0x3dd9, 1);
+        }
+    }
+
+    fn on_portal(&mut self, zone_id: u8) {
+        match zone_id {
+            4 | 15 => {
+                self.story.zone_active[4] = 0;
+                self.story.zone_active[0] = -1;
+                if zone_id == 15 {
+                    self.machinery.apply_ds(0x3dd9, 0);
+                    self.machinery.apply_ds(0x3df9, 1);
+                }
+            }
+            5 => self.story.zone_active[5] = 0,
+            _ => {}
+        }
     }
 
     fn tick_world(&mut self, assets: &Assets) {
@@ -1053,7 +1123,7 @@ impl State {
                 let ny = cy + dy;
                 if (nx - home_x).abs() <= radius && (ny - home_y).abs() <= radius && ((nx - px).abs() > 1 || (ny - py).abs() > 1) {
                     let mut probe = PlayerPos { layer, cell_x: cx, cell_y: cy, building_id: bld, floor };
-                    if try_step(&mut probe, dir, &assets.maps, &assets.buildings) == StepOutcome::Moved && probe.building_id == bld && probe.layer == layer {
+                    if try_step(&mut probe, dir, &self.maps, &assets.buildings) == StepOutcome::Moved && probe.building_id == bld && probe.layer == layer {
                         self.npcs[i].cell_x = probe.cell_x;
                         self.npcs[i].cell_y = probe.cell_y;
                     }
@@ -1084,7 +1154,7 @@ impl State {
                     let ny = cy + dy;
                     let in_region = assets.gen.as_ref().and_then(|g| g.regions.get(reg_idx)).is_some_and(|r| r.contains(layer, nx, ny));
                     if in_region && ((nx - px).abs() > 1 || (ny - py).abs() > 1) {
-                        let flags = assets.maps[layer as usize].cell_type_at(nx, ny, None).unwrap_or(terrain::SOLID);
+                        let flags = self.maps[layer as usize].cell_type_at(nx, ny, None).unwrap_or(terrain::SOLID);
                         if !terrain::blocks_foot(flags) && (flags & terrain::BLD_ENTER) == 0 {
                             self.monsters[i].cell_x = nx;
                             self.monsters[i].cell_y = ny;
@@ -1321,7 +1391,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 }
             }
 
-            let map = &assets.maps[state.player.layer as usize];
+            let map = &state.maps[state.player.layer as usize];
             let overlay = state.player.building_id.and_then(|id| assets.buildings.huts.get(id)).and_then(|o| o.as_ref()).map(|b| b.overlay(state.player.floor));
             map.render_viewport_with_overlay_rgb(&assets.vpal, left, top, overlay.as_ref(), rgb, SCREEN_W, SCREEN_H, vx, vy, vw, vh);
             render_world_entities(assets, state, rgb, left, top, vx, vy, vw, vh);
@@ -1609,8 +1679,16 @@ fn run() -> Result<(), String> {
         debug_msg: String::new(),
         debug_until: Instant::now(),
         should_quit: false,
+        story: StoryState::default(),
+        machinery: Machinery::default(),
+        maps: assets.maps.clone(),
     };
+    if let Ok(gam) = game_dir.read_file("GAM.099") {
+        state.story = StoryState::from_gam(&gam);
+    }
+    state.machinery = Machinery::load(&game_dir, &state.maps).unwrap_or_default();
     state.sync_cam_to_player();
+
     state.rebuild_npcs(&assets);
     if cli.time_override.is_none() {
         state.apply_saved_active_entities(&assets);
@@ -1659,6 +1737,9 @@ fn run() -> Result<(), String> {
     let mut rgb = vec![0u8; SCREEN_W * SCREEN_H * 3];
 
     if let Some(shot_path) = &cli.screenshot {
+        for _ in 0..8 {
+            state.machinery.tick(&mut state.maps);
+        }
         render_frame(&assets, &state, &mut rgb);
         save_png_scaled(shot_path, &rgb, SCREEN_W, SCREEN_H, cli.scale)?;
         println!(
@@ -1823,6 +1904,7 @@ fn run() -> Result<(), String> {
 
         if state.mode == Mode::World {
             state.tick_world(&assets);
+            state.machinery.tick(&mut state.maps);
             if matches!(state.panel, ActivePanel::None) {
                 let kb = events.keyboard_state();
                 if state.free_cam {

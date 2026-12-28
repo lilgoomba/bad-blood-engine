@@ -9,6 +9,7 @@ pub mod gam;
 pub mod gamedir;
 pub mod gen;
 pub mod lzw;
+pub mod machinery;
 pub mod map;
 pub mod msg;
 pub mod palette;

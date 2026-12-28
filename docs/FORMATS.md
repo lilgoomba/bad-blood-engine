@@ -98,7 +98,7 @@ Three independent map layers (`C00` Overworld, `C01` Crater/Settlement, `C02` Un
   - `C00` outdoors `[76..82, 619..622)` ↔ `C01` outdoors `(125, 233)` / `[119..131, 235..240)` → `(77, 623)`
   - `C00` Hut #27 `[925..928, 872..876)` ↔ `C02` outdoors `(983, 942)` / `[979..982, 940..944)` → `(929, 877)`
   - `C01` Hut #46 `[59..66, 35..41)` ↔ `C02` outdoors `(692, 675)` / `[689..692, 673..676)` → `(59, 37)`
-  - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. Until dialogue/quests are implemented in Phase 3, all six portals are active by default.
+  - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. The engine now loads these active flags from `GAM.099`. Zones 2 and 3 are activated by story events 5 and 7. Zone 0 is activated by event 6; entering zone 0 then activates zone 4. Zone 5 activation is still unidentified. Debug keys `1`/`2`/`3` still jump between layers.
 
 ## 6a. Full `GAM.000..002` & `GAM.099` Layout (14,655 bytes)
 
@@ -158,5 +158,5 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
   - `0x612a`: 9 Talk/UI menu labels
   - `0x4aa5`: 78 NPC display-name noun indices
   - `0x4c17` / `0x4d4f`: 78 NPC mission/chitchat table indices, resolved via `0x4f23` (`MISSION_MSG_TBL`) and `0x512b` (`CHITCHAT_MSG_TBL`) to unified `MSG.C00`+`MSG.001` message IDs
-  - `0x4deb` / `0x52eb` / `0x5435` / `0x56c9` / `0x5813`: per-NPC topic rule slices (topic noun index, reply message ID, sentinel, unlocked topic index)
+  - `0x4deb` / `0x52eb` / `0x5435` / `0x56c9` / `0x5813`: per-NPC topic rule slices (topic noun index, reply message ID, sentinel, story event id queued as `0x8000 | id`)
 - `GAM.00x` stores the player's currently known conversation topics at byte offset `5345` (up to 50 `u16` entries, masked with `0x7fff`, terminated by `0x0000` or `0xffff`), and each 17-byte `item_types` record stores `use_msg_id` at `+13..15`.

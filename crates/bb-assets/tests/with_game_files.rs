@@ -232,3 +232,39 @@ fn decodes_messages_dialogue_db_and_vbot() {
     let vbot = ShapeTable::from_lzw(&dir.read_file("VBOT.C00").unwrap()).unwrap();
     assert_eq!(vbot.len(), 2);
 }
+
+#[test]
+fn story_gates_portals_and_locked_doors() {
+    let Some(dir) = game_dir() else { return };
+    let maps = [WorldMap::load(&dir, 0).unwrap(), WorldMap::load(&dir, 1).unwrap(), WorldMap::load(&dir, 2).unwrap()];
+    let buildings = BuildingData::load(&dir).unwrap();
+    let gam = dir.read_file("GAM.099").unwrap();
+    let mut story = bb_assets::world::StoryState::from_gam(&gam);
+    assert!(!story.zone_is_active(2));
+    assert!(story.zone_is_active(15));
+
+    let mut pos = PlayerPos { layer: 0, cell_x: 78, cell_y: 623, building_id: None, floor: 0 };
+    for _ in 0..4 {
+        let _ = bb_assets::world::try_step_story(&mut pos, Direction::North, &maps, &buildings, Some(&story));
+    }
+    assert_eq!(pos.layer, 0, "crater portal starts inactive");
+
+    story.apply_event(5);
+    let mut pos = PlayerPos { layer: 0, cell_x: 78, cell_y: 623, building_id: None, floor: 0 };
+    let mut entered = false;
+    for _ in 0..4 {
+        if let StepOutcome::TransitionedLayer(_) = bb_assets::world::try_step_story(&mut pos, Direction::North, &maps, &buildings, Some(&story)) {
+            entered = true;
+        }
+    }
+    assert!(entered, "event 5 activates crater portal");
+
+    let mut pos = PlayerPos { layer: 2, cell_x: 722, cell_y: 851, building_id: None, floor: 0 };
+    let outcome = bb_assets::world::try_step_story(&mut pos, Direction::North, &maps, &buildings, Some(&story));
+    assert!(matches!(outcome, StepOutcome::LockedDoor(_)), "underground door starts locked, got {outcome:?}");
+
+    story.has_key = true;
+    let mut pos = PlayerPos { layer: 2, cell_x: 722, cell_y: 851, building_id: None, floor: 0 };
+    let outcome = bb_assets::world::try_step_story(&mut pos, Direction::North, &maps, &buildings, Some(&story));
+    assert!(matches!(outcome, StepOutcome::UnlockedWithKey(_)), "key opens locked door, got {outcome:?}");
+}
