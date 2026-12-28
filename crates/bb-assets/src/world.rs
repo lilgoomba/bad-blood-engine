@@ -61,7 +61,7 @@ pub struct HutOverlay<'a> {
     pub floor: usize,
 }
 
-impl<'a> HutOverlay<'a> {
+impl HutOverlay<'_> {
     /// Returns the tile index (`0..1280`) covering world cell `(cx, cy)`, or `None` if
     /// outside the hut's bounds or marked transparent (`0x00ff`).
     #[inline]

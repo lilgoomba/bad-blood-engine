@@ -294,3 +294,43 @@ fn dialogue_tables_unlock_topics_and_queue_events() {
     assert_eq!(story.sealed_entrance, 68);
     assert!(!story.has_key);
 }
+
+#[test]
+fn combat_tables_and_death_hooks_match_game_exe() {
+    let Some(dir) = game_dir() else { return };
+    let combat = bb_assets::combat::CombatTables::load(&dir).expect("load combat tables from GAME.EXE");
+    assert!(combat.death_prompt.contains("Dead"), "death prompt: {:?}", combat.death_prompt);
+    // Player stats: Dekker 25/2 (wimp def 3), Varigg 30/4 (wimp def 5), Jakka 20/1 (wimp def 2)
+    assert_eq!(combat.player_stats(0, false).max_hp, 25);
+    assert_eq!(combat.player_stats(1, false).max_hp, 30);
+    assert_eq!(combat.player_stats(2, false).max_hp, 20);
+    assert_eq!(combat.player_stats(0, false).defense, 2);
+    assert_eq!(combat.player_stats(0, true).defense, 3);
+    // Monster 0 Warrior HP 10 -> Wimp HP 8
+    assert_eq!(combat.stats(0, false).max_hp, 10);
+    assert_eq!(combat.stats(0, true).max_hp, 8);
+
+    // Weapon templates from GAM.099: template 2 is Jakka's Eye Beam (ranged, unlimited ammo, VMIS 40)
+    let mut gam = bb_assets::gam::GameState::load_initial(&dir).expect("load GAM.099");
+    let eye_beam = bb_assets::combat::WeaponTemplate::from_raw(&gam.item_templates[2]);
+    assert!(!eye_beam.is_melee());
+    assert!(!eye_beam.uses_ammo);
+    assert_eq!(eye_beam.vmis_base, 40);
+    assert_eq!(eye_beam.range_cells, 8);
+
+    // Roster 88 owns key item (noun 0x33, item type 22); killing roster 88 drops it on the ground.
+    let gam_raw = dir.read_file("GAM.099").unwrap();
+    let mut story = bb_assets::world::StoryState::from_gam(&gam_raw);
+    let key_idx = gam.world_items.iter().position(|w| w.owner == 88 && w.item_type == 22).expect("roster 88 carries key item 22");
+    let dropped = bb_assets::combat::apply_npc_death(88, 100, 200, None, 0, 1, 0, &mut gam.npcs, &mut gam.world_items, &mut story);
+    assert!(dropped >= 1);
+    assert!(gam.world_items[key_idx].is_on_ground());
+    assert_eq!((gam.world_items[key_idx].cell_x, gam.world_items[key_idx].cell_y), (100, 200));
+    assert_eq!(gam.npcs[88].respawn_timer, -2);
+
+    // Killing roster 112 sets entrance80_flag to 0xfe and unlocks entrance 80.
+    assert_eq!(story.entrance80_flag, 0xff);
+    bb_assets::combat::apply_npc_death(112, 10, 20, None, 0, 0, 0, &mut gam.npcs, &mut gam.world_items, &mut story);
+    assert_eq!(story.entrance80_flag, 0xfe);
+    assert_eq!(gam.npcs[112].respawn_timer, -2);
+}

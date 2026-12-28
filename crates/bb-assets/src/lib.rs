@@ -4,6 +4,7 @@
 //! No original game files are bundled in this crate. Callers supply a path to
 //! their own DOS installation via `gamedir::GameDir`.
 
+pub mod combat;
 pub mod font;
 pub mod gam;
 pub mod gamedir;

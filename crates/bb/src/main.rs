@@ -3,8 +3,12 @@
 mod intro;
 mod ui;
 
+use bb_assets::combat::{
+    apply_npc_death, compute_damage, default_weapon_for_char, CombatTables, WeaponTemplate, VEXP_DEFLECT_FRAMES, VEXP_DEFLECT_SHAPE, VEXP_EXPLOSION_FRAMES, VEXP_EXPLOSION_SHAPE, VEXP_HIT_FRAMES,
+    VEXP_HIT_SHAPE,
+};
 use bb_assets::font::Font8x8;
-use bb_assets::gam::{DayPhase, GameState, ItemTypeDef, WorldItem, PHASE_TICKS_PER_CYCLE};
+use bb_assets::gam::{DayPhase, GameState, ItemTypeDef, NpcRecord, WorldItem, PHASE_TICKS_PER_CYCLE};
 use bb_assets::gamedir::GameDir;
 use bb_assets::gen::{monster_anim_spec, vpep_file_index, MonsterGenTable, PLAYER_ANIM_SPEC};
 use bb_assets::machinery::Machinery;
@@ -78,6 +82,7 @@ enum ActivePanel {
     Examine { selected: usize },
     Use { selected: usize },
     Options { selected: usize },
+    PlayerDead { selected: usize },
 }
 
 struct Cli {
@@ -288,7 +293,8 @@ fn print_help() {
     println!("  T              Talk to nearby NPC (opens conversation panel)");
     println!("  I              Inventory (list carried items; Enter/Space pages or closes)");
     println!("  E              Examine a carried item");
-    println!("  U              Use a carried item (food heals; weapons are only recorded)");
+    println!("  Space          Attack with readied weapon (default: character innate attack)");
+    println!("  U              Use a carried item (food heals; weapons ready; ammo reloads)");
     println!("  O              Options (pause, save/load, Wimp/Warrior mode, joystick, quit)");
     println!("  G              Pick up adjacent ground item");
     println!("  N              Cycle time of day (Dawn / Day / Dusk / Night)");
@@ -341,7 +347,10 @@ struct Assets {
     pcs: [Option<ShapeTable>; 3],
     vpep: [Option<ShapeTable>; 2],
     vobj: Option<ShapeTable>,
+    vmis: Option<ShapeTable>,
+    vexp: Option<ShapeTable>,
     vmon: Vec<Option<ShapeTable>>,
+    combat: CombatTables,
 }
 
 impl Assets {
@@ -380,6 +389,9 @@ impl Assets {
         ];
         let vpep = [dir.read_file("VPEP.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok()), dir.read_file("VPEP.C01").ok().and_then(|b| ShapeTable::from_lzw(&b).ok())];
         let vobj = dir.read_file("VOBJ.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let vmis = dir.read_file("VMIS.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let vexp = dir.read_file("VEXP.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let combat = CombatTables::load(dir).unwrap_or_default();
         let mut vmon = Vec::with_capacity(27);
         for m in 0..=26u8 {
             let tbl = dir.read_file(&format!("VMON.C{m:02}")).ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
@@ -411,7 +423,10 @@ impl Assets {
             pcs,
             vpep,
             vobj,
+            vmis,
+            vexp,
             vmon,
+            combat,
         })
     }
 }
@@ -431,6 +446,12 @@ struct LiveNpc {
     pose_shape: u8,
     facing: Direction,
     anim_tick: usize,
+    hp: i32,
+    monster_type: Option<u8>,
+    hostile: bool,
+    attack_cooldown: u8,
+    alive: bool,
+    corpse_ticks: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -442,6 +463,40 @@ struct LiveMonster {
     layer: u8,
     facing: Direction,
     anim_tick: usize,
+    hp: i32,
+    hostile: bool,
+    attack_cooldown: u8,
+    alive: bool,
+    corpse_ticks: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Projectile {
+    from_player: bool,
+    dir: Direction,
+    px: i32,
+    py: i32,
+    layer: u8,
+    building_id: Option<usize>,
+    floor: usize,
+    speed_px: i32,
+    remaining_px: i32,
+    raw_damage: i32,
+    vmis_shape: Option<usize>,
+    explosive: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Explosion {
+    px: i32,
+    py: i32,
+    layer: u8,
+    building_id: Option<usize>,
+    floor: usize,
+    base_shape: usize,
+    frame: u8,
+    max_frames: u8,
+    tick_div: u8,
 }
 
 struct State {
@@ -468,13 +523,21 @@ struct State {
     rng_state: u32,
     item_types: Vec<ItemTypeDef>,
     world_items: Vec<WorldItem>,
+    weapon_templates: Vec<WeaponTemplate>,
+    npc_records: Vec<NpcRecord>,
     known_topics: Vec<usize>,
     npcs: Vec<LiveNpc>,
     monsters: Vec<LiveMonster>,
+    projectiles: Vec<Projectile>,
+    explosions: Vec<Explosion>,
+    player_attack_cooldown: u8,
+    player_burst_left: u8,
+    player_burst_tmpl: usize,
+    player_attack_anim: u8,
     panel: ActivePanel,
     /// Page index for ActivePanel::Message and the inventory list.
     panel_page: usize,
-    /// Weapon most recently readied with Use. Combat is not implemented, so this has no gameplay effect yet.
+    /// Weapon most recently readied with Use (None = character's innate weapon).
     equipped_weapon: Option<u8>,
     title_tick: usize,
     intro_started: Instant,
@@ -491,6 +554,8 @@ struct State {
     initial_topics: Vec<usize>,
     initial_items: Vec<ItemTypeDef>,
     initial_world_items: Vec<WorldItem>,
+    initial_weapon_templates: Vec<WeaponTemplate>,
+    initial_npc_records: Vec<NpcRecord>,
     initial_machinery: Machinery,
     initial_player: PlayerPos,
     initial_facing: Direction,
@@ -503,11 +568,315 @@ impl State {
         self.known_topics = self.initial_topics.clone();
         self.item_types = self.initial_items.clone();
         self.world_items = self.initial_world_items.clone();
+        self.weapon_templates = self.initial_weapon_templates.clone();
+        self.npc_records = self.initial_npc_records.clone();
         self.machinery = self.initial_machinery.clone();
         self.player = self.initial_player;
         self.facing = self.initial_facing;
+        self.max_hp = assets.dialogue.max_hp_for_char(self.char_idx);
+        self.hp = self.max_hp;
+        self.equipped_weapon = None;
+        self.projectiles.clear();
+        self.explosions.clear();
+        self.player_attack_cooldown = 0;
+        self.player_burst_left = 0;
+        self.player_attack_anim = 0;
         self.panel = ActivePanel::None;
+        self.rebuild_npcs(assets);
+        self.rebuild_monsters(assets);
         self.sync_cam_to_player();
+    }
+
+    fn active_weapon_item_type(&self) -> u8 {
+        self.equipped_weapon.unwrap_or_else(|| default_weapon_for_char(self.char_idx))
+    }
+
+    fn spawn_explosion(&mut self, px: i32, py: i32, layer: u8, building_id: Option<usize>, floor: usize, base_shape: usize, max_frames: u8) {
+        self.explosions.push(Explosion { px, py, layer, building_id, floor, base_shape, frame: 0, max_frames, tick_div: 0 });
+    }
+
+    fn spawn_weapon_projectile(&mut self, from_player: bool, tmpl_idx: usize, dir: Direction, origin_px: i32, origin_py: i32, layer: u8, building_id: Option<usize>, floor: usize) {
+        let Some(tmpl) = self.weapon_templates.get(tmpl_idx).cloned() else { return };
+        let (ox, oy) = tmpl.muzzle_offsets[dir as usize];
+        let mut range_cells = tmpl.range_cells.max(1) as i32;
+        if range_cells > 1 && matches!(dir, Direction::North | Direction::West) {
+            range_cells -= 1;
+        }
+        let rng = self.next_rand();
+        let raw_damage = tmpl.roll_damage(rng);
+        let speed_px = (tmpl.speed_px as i32).max(4);
+        let remaining_px = if tmpl.is_melee() { range_cells * CELL_SIZE as i32 + 6 } else { range_cells * CELL_SIZE as i32 + 16 };
+        self.projectiles.push(Projectile {
+            from_player,
+            dir,
+            px: origin_px + ox as i32,
+            py: origin_py + oy as i32,
+            layer,
+            building_id,
+            floor,
+            speed_px,
+            remaining_px,
+            raw_damage,
+            vmis_shape: tmpl.vmis_shape(dir),
+            explosive: WeaponTemplate::is_explosive(tmpl_idx),
+        });
+    }
+
+    fn player_attack(&mut self, assets: &Assets) {
+        if self.hp <= 0 || self.player_attack_cooldown > 0 {
+            return;
+        }
+        let item_type = self.active_weapon_item_type();
+        let Some(def) = self.item_types.get(item_type as usize) else { return };
+        let tmpl_idx = def.template_idx as usize;
+        let Some(tmpl) = self.weapon_templates.get_mut(tmpl_idx) else { return };
+        if !tmpl.consume_ammo() {
+            let ooa_id = tmpl.out_of_ammo_msg_id;
+            if ooa_id >= 0 {
+                if let Some(msg) = assets.messages.format(ooa_id as usize, None) {
+                    self.panel = ActivePanel::Message(msg);
+                    self.panel_page = 0;
+                }
+            }
+            return;
+        }
+        let px = self.player.cell_x * CELL_SIZE as i32 + 4;
+        let py = self.player.cell_y * CELL_SIZE as i32 + 4;
+        self.spawn_weapon_projectile(true, tmpl_idx, self.facing, px, py, self.player.layer, self.player.building_id, self.player.floor);
+        self.player_attack_anim = 6;
+        let cd = assets.combat.player_stats(self.char_idx, self.wimp_mode).attack_cooldown;
+        self.player_attack_cooldown = if cd >= 100 { 6 } else { cd.max(8) };
+        let burst = WeaponTemplate::burst_count(tmpl_idx);
+        if burst > 1 {
+            self.player_burst_left = burst - 1;
+            self.player_burst_tmpl = tmpl_idx;
+        }
+    }
+
+    fn alert_npc_faction(&mut self, assets: &Assets, monster_type: Option<u8>, layer: u8) {
+        let Some(mt) = monster_type else { return };
+        let fac = assets.combat.faction_of(mt as usize);
+        for n in &mut self.npcs {
+            if n.alive && n.layer == layer {
+                if let Some(nmt) = n.monster_type {
+                    if assets.combat.faction_of(nmt as usize) == fac {
+                        n.hostile = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn trigger_player_death(&mut self) {
+        self.hp = 0;
+        self.projectiles.clear();
+        self.player_burst_left = 0;
+        self.panel = ActivePanel::PlayerDead { selected: 0 };
+        self.panel_page = 0;
+    }
+
+    fn projectile_hits_wall(&self, assets: &Assets, layer: u8, bld: Option<usize>, floor: usize, px: i32, py: i32) -> bool {
+        let cx = px.div_euclid(CELL_SIZE as i32);
+        let cy = py.div_euclid(CELL_SIZE as i32);
+        if !(0..1024).contains(&cx) || !(0..1024).contains(&cy) {
+            return true;
+        }
+        let overlay = bld.and_then(|id| assets.buildings.huts.get(id)).and_then(|o| o.as_ref()).map(|b| b.overlay(floor));
+        let flags = self.maps[layer as usize].cell_type_at(cx, cy, overlay.as_ref()).unwrap_or(terrain::SOLID);
+        (flags & terrain::SOLID) != 0
+    }
+
+    fn tick_combat(&mut self, assets: &Assets) {
+        if self.player_attack_cooldown > 0 {
+            self.player_attack_cooldown -= 1;
+        }
+        if self.player_attack_anim > 0 {
+            self.player_attack_anim -= 1;
+        }
+        // Oozee 3-round burst continuation (every 2 ticks)
+        if self.player_burst_left > 0 && self.world_tick % 2 == 0 && self.hp > 0 {
+            let tmpl_idx = self.player_burst_tmpl;
+            if self.weapon_templates.get_mut(tmpl_idx).is_some_and(WeaponTemplate::consume_ammo) {
+                let px = self.player.cell_x * CELL_SIZE as i32 + 4;
+                let py = self.player.cell_y * CELL_SIZE as i32 + 4;
+                self.spawn_weapon_projectile(true, tmpl_idx, self.facing, px, py, self.player.layer, self.player.building_id, self.player.floor);
+                self.player_burst_left -= 1;
+            } else {
+                self.player_burst_left = 0;
+            }
+        }
+
+        // Advance explosions
+        for exp in &mut self.explosions {
+            exp.tick_div += 1;
+            if exp.tick_div >= 2 {
+                exp.tick_div = 0;
+                exp.frame += 1;
+            }
+        }
+        self.explosions.retain(|e| e.frame < e.max_frames);
+
+        // Decay corpse timers
+        for n in &mut self.npcs {
+            if !n.alive && n.corpse_ticks > 0 {
+                n.corpse_ticks -= 1;
+            }
+        }
+        for m in &mut self.monsters {
+            if !m.alive && m.corpse_ticks > 0 {
+                m.corpse_ticks -= 1;
+            }
+        }
+
+        // Advance projectiles
+        let mut active = std::mem::take(&mut self.projectiles);
+        let mut next_projs = Vec::with_capacity(active.len());
+        let p_px = self.player.cell_x * CELL_SIZE as i32 + 4;
+        let p_py = self.player.cell_y * CELL_SIZE as i32 + 4;
+
+        for mut proj in active.drain(..) {
+            let (dx, dy) = step_delta(proj.dir);
+            let mut hit_done = false;
+            let total_step = proj.speed_px.min(proj.remaining_px.max(0));
+            let substeps = ((total_step + 3) / 4).max(1);
+            let step_each = total_step as f32 / substeps as f32;
+            let mut fx = proj.px as f32;
+            let mut fy = proj.py as f32;
+
+            for _ in 0..substeps {
+                fx += dx as f32 * step_each;
+                fy += dy as f32 * step_each;
+                proj.px = fx.round() as i32;
+                proj.py = fy.round() as i32;
+
+                // 1. Wall collision
+                if self.projectile_hits_wall(assets, proj.layer, proj.building_id, proj.floor, proj.px, proj.py) {
+                    let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
+                    self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                    hit_done = true;
+                    break;
+                }
+
+                // 2. Entity collision
+                if proj.from_player {
+                    // Check wilderness monsters
+                    if proj.building_id.is_none() {
+                        let mut hit_m = None;
+                        for (mi, m) in self.monsters.iter().enumerate() {
+                            if !m.alive || m.layer != proj.layer {
+                                continue;
+                            }
+                            let mx = m.cell_x * CELL_SIZE as i32 + 4;
+                            let my = m.cell_y * CELL_SIZE as i32 + 4;
+                            if (proj.px - mx).abs() <= 11 && (proj.py - my).abs() <= 12 {
+                                hit_m = Some(mi);
+                                break;
+                            }
+                        }
+                        if let Some(mi) = hit_m {
+                            let mtype = self.monsters[mi].monster_type;
+                            let def = assets.combat.stats(mtype as usize, self.wimp_mode).defense as i32;
+                            self.monsters[mi].hostile = true;
+                            match compute_damage(proj.raw_damage, def) {
+                                None => {
+                                    self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                                }
+                                Some(dmg) => {
+                                    self.monsters[mi].hp -= dmg;
+                                    let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
+                                    self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                    if self.monsters[mi].hp <= 0 {
+                                        self.monsters[mi].alive = false;
+                                        self.monsters[mi].corpse_ticks = 14;
+                                        let (mx, my, ml) = (self.monsters[mi].cell_x as i16, self.monsters[mi].cell_y as i16, self.monsters[mi].layer);
+                                        let r1 = self.next_rand();
+                                        let r2 = self.next_rand();
+                                        let r3 = self.next_rand();
+                                        if let Some(drop_itype) = assets.combat.roll_monster_drop(mtype as usize, &self.item_types, r1, r2, r3) {
+                                            self.world_items.push(WorldItem { owner: 0xff, flags_or_qty: 1, item_type: drop_itype, building_id: None, floor: 0, layer: ml, cell_x: mx, cell_y: my });
+                                        }
+                                    }
+                                }
+                            }
+                            hit_done = true;
+                            break;
+                        }
+                    }
+
+                    // Check NPCs
+                    let mut hit_n = None;
+                    for (ni, n) in self.npcs.iter().enumerate() {
+                        if !n.alive || n.layer != proj.layer || n.building_id != proj.building_id || n.floor != proj.floor {
+                            continue;
+                        }
+                        let nx = n.cell_x * CELL_SIZE as i32 + 4;
+                        let ny = n.cell_y * CELL_SIZE as i32 + 4;
+                        if (proj.px - nx).abs() <= 11 && (proj.py - ny).abs() <= 12 {
+                            hit_n = Some(ni);
+                            break;
+                        }
+                    }
+                    if let Some(ni) = hit_n {
+                        let mt = self.npcs[ni].monster_type;
+                        let def = mt.map_or(0, |m| assets.combat.stats(m as usize, self.wimp_mode).defense as i32);
+                        self.npcs[ni].hostile = true;
+                        self.npcs[ni].pose_shape = 0;
+                        let nlayer = self.npcs[ni].layer;
+                        self.alert_npc_faction(assets, mt, nlayer);
+                        match compute_damage(proj.raw_damage, def) {
+                            None => {
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                            }
+                            Some(dmg) => {
+                                self.npcs[ni].hp -= dmg;
+                                let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                if self.npcs[ni].hp <= 0 {
+                                    self.npcs[ni].alive = false;
+                                    self.npcs[ni].corpse_ticks = 14;
+                                    let npc_idx = self.npcs[ni].npc_idx;
+                                    let cx = self.npcs[ni].cell_x as i16;
+                                    let cy = self.npcs[ni].cell_y as i16;
+                                    let bld = self.npcs[ni].building_id;
+                                    let fl = self.npcs[ni].floor as u8;
+                                    let ly = self.npcs[ni].layer;
+                                    apply_npc_death(npc_idx, cx, cy, bld, fl, ly, self.char_idx, &mut self.npc_records, &mut self.world_items, &mut self.story);
+                                }
+                            }
+                        }
+                        hit_done = true;
+                        break;
+                    }
+                } else if proj.layer == self.player.layer && proj.building_id == self.player.building_id && proj.floor == self.player.floor {
+                    // Enemy projectile vs player
+                    if (proj.px - p_px).abs() <= 10 && (proj.py - p_py).abs() <= 11 {
+                        let def = assets.combat.player_stats(self.char_idx, self.wimp_mode).defense as i32;
+                        match compute_damage(proj.raw_damage, def) {
+                            None => {
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                            }
+                            Some(dmg) => {
+                                self.hp = (self.hp - dmg).max(0);
+                                let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                if self.hp <= 0 {
+                                    self.trigger_player_death();
+                                    return;
+                                }
+                            }
+                        }
+                        hit_done = true;
+                        break;
+                    }
+                }
+            }
+
+            proj.remaining_px -= total_step;
+            if !hit_done && proj.remaining_px > 0 {
+                next_projs.push(proj);
+            }
+        }
+        self.projectiles = next_projs;
     }
 
     fn next_rand(&mut self) -> u32 {
@@ -558,7 +927,7 @@ impl State {
     fn nearest_npc(&self, max_dist: i32) -> Option<usize> {
         self.npcs
             .iter()
-            .filter(|n| n.layer == self.player.layer && n.building_id == self.player.building_id && n.floor == self.player.floor)
+            .filter(|n| n.alive && n.layer == self.player.layer && n.building_id == self.player.building_id && n.floor == self.player.floor)
             .map(|n| {
                 let d = (n.cell_x - self.player.cell_x).abs() + (n.cell_y - self.player.cell_y).abs();
                 (d, n.npc_id)
@@ -775,9 +1144,27 @@ impl State {
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             0 | 5 => {
-                // Weapon: remember it as the readied weapon and show MSG.C00[use_msg_id].
-                // Combat is not implemented, so readying a weapon has no further effect yet.
+                // Weapon: ready it for Spacebar attacks and auto-load from reserve if empty.
                 self.equipped_weapon = Some(item_type);
+                if let Some(tmpl) = self.weapon_templates.get_mut(def.template_idx as usize) {
+                    if tmpl.uses_ammo && tmpl.loaded_ammo == 0 && tmpl.reserve_ammo > 0 {
+                        let take = tmpl.clip_size.max(1).min(tmpl.reserve_ammo);
+                        tmpl.loaded_ammo = take;
+                        tmpl.reserve_ammo -= take;
+                    }
+                }
+                self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
+            }
+            1 => {
+                // Ammo: reload matching weapon template from reserve if possible.
+                if let Some(tmpl) = self.weapon_templates.get_mut(def.template_idx as usize) {
+                    if tmpl.reserve_ammo > 0 && tmpl.loaded_ammo < tmpl.clip_size {
+                        let need = tmpl.clip_size - tmpl.loaded_ammo;
+                        let take = need.min(tmpl.reserve_ammo);
+                        tmpl.loaded_ammo += take;
+                        tmpl.reserve_ammo -= take;
+                    }
+                }
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             _ => {
@@ -809,10 +1196,16 @@ impl State {
 
         if let Some((_, idx, itype)) = found {
             self.world_items[idx].owner = 0xfe;
+            let rng = self.next_rand();
             if let Some(def) = self.item_types.get_mut(itype as usize) {
                 def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
                 if def.noun_idx == 0x33 {
                     self.story.has_key = true;
+                }
+                let cat = def.category;
+                let tmpl_idx = def.template_idx as usize;
+                if let Some(tmpl) = self.weapon_templates.get_mut(tmpl_idx) {
+                    tmpl.apply_pickup(cat, tmpl_idx, rng);
                 }
             }
             let name = self.item_display_name(itype, false, assets);
@@ -863,11 +1256,10 @@ impl State {
         }
     }
 
-    /// Rebuilds scheduled NPCs for the current `day_phase` from `GAM.xxx`.
+    /// Rebuilds scheduled NPCs for the current `day_phase` from `self.npc_records`.
     fn rebuild_npcs(&mut self, assets: &Assets) {
         self.npcs.clear();
-        let Some(gam) = &assets.gam else { return };
-        for (idx, rec) in gam.npcs.iter().enumerate() {
+        for (idx, rec) in self.npc_records.iter().enumerate() {
             if !rec.is_present() {
                 continue;
             }
@@ -875,6 +1267,8 @@ impl State {
             if sched.cell_x <= 0 && sched.cell_y <= 0 {
                 continue;
             }
+            let monster_type = (rec.monster_type >= 0 && (rec.monster_type as usize) < assets.vmon.len()).then_some(rec.monster_type as u8);
+            let hp = monster_type.map_or(10, |mt| assets.combat.stats(mt as usize, self.wimp_mode).max_hp as i32);
             self.npcs.push(LiveNpc {
                 npc_idx: idx,
                 npc_id: rec.npc_id as usize,
@@ -889,6 +1283,12 @@ impl State {
                 pose_shape: sched.pose_shape,
                 facing: rec.default_facing,
                 anim_tick: idx % 3,
+                hp,
+                monster_type,
+                hostile: rec.faction == 2,
+                attack_cooldown: 0,
+                alive: true,
+                corpse_ticks: 0,
             });
         }
     }
@@ -912,6 +1312,12 @@ impl State {
                 npc.floor = slot.floor as usize;
                 npc.facing = slot.facing;
                 npc.pose_shape = 0;
+                if slot.hp > 0 {
+                    npc.hp = slot.hp as i32;
+                }
+                if slot.attitude == 2 {
+                    npc.hostile = true;
+                }
             }
         }
     }
@@ -972,7 +1378,21 @@ impl State {
                         2 => Direction::South,
                         _ => Direction::West,
                     };
-                    self.monsters.push(LiveMonster { region_idx: reg_idx, monster_type: mtype, cell_x: cx, cell_y: cy, layer, facing, anim_tick: ((seed >> 20) as usize) % 4 });
+                    let hp = assets.combat.stats(mtype as usize, self.wimp_mode).max_hp as i32;
+                    self.monsters.push(LiveMonster {
+                        region_idx: reg_idx,
+                        monster_type: mtype,
+                        cell_x: cx,
+                        cell_y: cy,
+                        layer,
+                        facing,
+                        anim_tick: ((seed >> 20) as usize) % 4,
+                        hp,
+                        hostile: true,
+                        attack_cooldown: 10,
+                        alive: true,
+                        corpse_ticks: 0,
+                    });
                 }
             }
         }
@@ -991,13 +1411,13 @@ impl State {
     fn active_entity_cells(&self) -> Vec<(i32, i32)> {
         let mut cells = Vec::new();
         for npc in &self.npcs {
-            if npc.layer == self.player.layer && npc.building_id == self.player.building_id && npc.floor == self.player.floor {
+            if npc.alive && npc.layer == self.player.layer && npc.building_id == self.player.building_id && npc.floor == self.player.floor {
                 cells.push((npc.cell_x, npc.cell_y));
             }
         }
         if self.player.building_id.is_none() {
             for mon in &self.monsters {
-                if mon.layer == self.player.layer {
+                if mon.alive && mon.layer == self.player.layer {
                     cells.push((mon.cell_x, mon.cell_y));
                 }
             }
@@ -1047,8 +1467,11 @@ impl State {
             StepOutcome::Blocked { hazard_damage, .. } => {
                 if hazard_damage > 0 {
                     let dmg = if self.wimp_mode { (hazard_damage as i32 / 2).max(1) } else { hazard_damage as i32 };
-                    self.hp = (self.hp - dmg).max(1);
+                    self.hp = (self.hp - dmg).max(0);
                     self.set_debug(format!("HAZARD (-{dmg} HP)"), 2);
+                    if self.hp <= 0 {
+                        self.trigger_player_death();
+                    }
                 } else {
                     self.set_debug("BLOCKED", 2);
                 }
@@ -1131,21 +1554,158 @@ impl State {
             self.set_day_phase(next, assets, true);
         }
 
-        if self.world_tick % 18 != 0 {
+        self.tick_combat(assets);
+        if !matches!(self.panel, ActivePanel::None) {
             return;
         }
+
         let px = self.player.cell_x;
         let py = self.player.cell_y;
         let player_layer = self.player.layer;
         let player_bld = self.player.building_id;
         let player_floor = self.player.floor;
 
+        for n in &mut self.npcs {
+            if n.alive && n.attack_cooldown > 0 {
+                n.attack_cooldown -= 1;
+            }
+        }
+        for m in &mut self.monsters {
+            if m.alive && m.attack_cooldown > 0 {
+                m.attack_cooldown -= 1;
+            }
+        }
+
+        if self.world_tick % 8 == 0 && !self.free_cam {
+            for i in 0..self.npcs.len() {
+                let (alive, hostile, layer, bld, floor, cx, cy, mtype, cd) = {
+                    let n = &self.npcs[i];
+                    (n.alive, n.hostile, n.layer, n.building_id, n.floor, n.cell_x, n.cell_y, n.monster_type, n.attack_cooldown)
+                };
+                if !alive || !hostile || layer != player_layer || bld != player_bld || floor != player_floor {
+                    continue;
+                }
+                let dx = px - cx;
+                let dy = py - cy;
+                let dist = dx.abs() + dy.abs();
+                if dist > 18 {
+                    continue;
+                }
+                self.npcs[i].anim_tick = self.npcs[i].anim_tick.wrapping_add(1);
+                let stats = mtype.map_or_else(Default::default, |mt| assets.combat.stats(mt as usize, self.wimp_mode));
+                let tmpl_idx = stats.weapon_template as usize;
+                let range = self.weapon_templates.get(tmpl_idx).map_or(1, |t| t.range_cells.max(1) as i32);
+                let dir = if dx.abs() >= dy.abs() {
+                    if dx > 0 {
+                        Direction::East
+                    } else {
+                        Direction::West
+                    }
+                } else if dy > 0 {
+                    Direction::South
+                } else {
+                    Direction::North
+                };
+                self.npcs[i].facing = dir;
+                let aligned = dx.abs() <= 1 || dy.abs() <= 1;
+                if aligned && dist <= range + 1 && cd == 0 {
+                    self.spawn_weapon_projectile(false, tmpl_idx, dir, cx * CELL_SIZE as i32 + 4, cy * CELL_SIZE as i32 + 4, layer, bld, floor);
+                    self.npcs[i].attack_cooldown = stats.attack_cooldown.max(16);
+                } else if dist > 1 {
+                    let dirs = if dx.abs() >= dy.abs() {
+                        [if dx > 0 { Direction::East } else { Direction::West }, if dy > 0 { Direction::South } else { Direction::North }]
+                    } else {
+                        [if dy > 0 { Direction::South } else { Direction::North }, if dx > 0 { Direction::East } else { Direction::West }]
+                    };
+                    for step_dir in dirs {
+                        let (sx, sy) = step_delta(step_dir);
+                        let nx = cx + sx;
+                        let ny = cy + sy;
+                        if nx == px && ny == py {
+                            continue;
+                        }
+                        let mut probe = PlayerPos { layer, cell_x: cx, cell_y: cy, building_id: bld, floor };
+                        if try_step(&mut probe, step_dir, &self.maps, &assets.buildings) == StepOutcome::Moved && probe.building_id == bld && probe.layer == layer {
+                            self.npcs[i].cell_x = probe.cell_x;
+                            self.npcs[i].cell_y = probe.cell_y;
+                            self.npcs[i].facing = step_dir;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if player_bld.is_none() {
+                for i in 0..self.monsters.len() {
+                    let (alive, hostile, layer, cx, cy, mtype, cd) = {
+                        let m = &self.monsters[i];
+                        (m.alive, m.hostile, m.layer, m.cell_x, m.cell_y, m.monster_type, m.attack_cooldown)
+                    };
+                    if !alive || !hostile || layer != player_layer {
+                        continue;
+                    }
+                    let dx = px - cx;
+                    let dy = py - cy;
+                    let dist = dx.abs() + dy.abs();
+                    if dist > 16 {
+                        continue;
+                    }
+                    self.monsters[i].anim_tick = self.monsters[i].anim_tick.wrapping_add(1);
+                    let stats = assets.combat.stats(mtype as usize, self.wimp_mode);
+                    let tmpl_idx = stats.weapon_template as usize;
+                    let range = self.weapon_templates.get(tmpl_idx).map_or(1, |t| t.range_cells.max(1) as i32);
+                    let dir = if dx.abs() >= dy.abs() {
+                        if dx > 0 {
+                            Direction::East
+                        } else {
+                            Direction::West
+                        }
+                    } else if dy > 0 {
+                        Direction::South
+                    } else {
+                        Direction::North
+                    };
+                    self.monsters[i].facing = dir;
+                    let aligned = dx.abs() <= 1 || dy.abs() <= 1;
+                    if aligned && dist <= range + 1 && cd == 0 {
+                        self.spawn_weapon_projectile(false, tmpl_idx, dir, cx * CELL_SIZE as i32 + 4, cy * CELL_SIZE as i32 + 4, layer, None, 0);
+                        self.monsters[i].attack_cooldown = stats.attack_cooldown.max(16);
+                    } else if dist > 1 {
+                        let dirs = if dx.abs() >= dy.abs() {
+                            [if dx > 0 { Direction::East } else { Direction::West }, if dy > 0 { Direction::South } else { Direction::North }]
+                        } else {
+                            [if dy > 0 { Direction::South } else { Direction::North }, if dx > 0 { Direction::East } else { Direction::West }]
+                        };
+                        for step_dir in dirs {
+                            let (sx, sy) = step_delta(step_dir);
+                            let nx = cx + sx;
+                            let ny = cy + sy;
+                            if nx == px && ny == py {
+                                continue;
+                            }
+                            let flags = self.maps[layer as usize].cell_type_at(nx, ny, None).unwrap_or(terrain::SOLID);
+                            if !terrain::blocks_foot(flags) && (flags & terrain::BLD_ENTER) == 0 {
+                                self.monsters[i].cell_x = nx;
+                                self.monsters[i].cell_y = ny;
+                                self.monsters[i].facing = step_dir;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.world_tick % 18 != 0 {
+            return;
+        }
+
         for i in 0..self.npcs.len() {
-            let (layer, bld, floor, cx, cy, home_x, home_y, radius, pose) = {
+            let (alive, hostile, layer, bld, floor, cx, cy, home_x, home_y, radius, pose) = {
                 let n = &self.npcs[i];
-                (n.layer, n.building_id, n.floor, n.cell_x, n.cell_y, n.home_x, n.home_y, n.wander_radius, n.pose_shape)
+                (n.alive, n.hostile, n.layer, n.building_id, n.floor, n.cell_x, n.cell_y, n.home_x, n.home_y, n.wander_radius, n.pose_shape)
             };
-            if layer != player_layer || bld != player_bld || floor != player_floor {
+            if !alive || hostile || layer != player_layer || bld != player_bld || floor != player_floor {
                 continue;
             }
             if (cx - px).abs() > 36 || (cy - py).abs() > 28 {
@@ -1175,11 +1735,14 @@ impl State {
 
         if player_bld.is_none() {
             for i in 0..self.monsters.len() {
-                let (layer, cx, cy, reg_idx) = {
+                let (alive, layer, cx, cy, reg_idx) = {
                     let m = &self.monsters[i];
-                    (m.layer, m.cell_x, m.cell_y, m.region_idx)
+                    (m.alive, m.layer, m.cell_x, m.cell_y, m.region_idx)
                 };
-                if layer != player_layer || (cx - px).abs() > 36 || (cy - py).abs() > 28 {
+                if !alive || layer != player_layer || (cx - px).abs() > 36 || (cy - py).abs() > 28 {
+                    continue;
+                }
+                if (cx - px).abs() + (cy - py).abs() <= 16 {
                     continue;
                 }
                 self.monsters[i].anim_tick = self.monsters[i].anim_tick.wrapping_add(1);
@@ -1212,17 +1775,33 @@ fn run_walk_script(script: &str, state: &mut State, assets: &Assets) -> Result<(
     for token in script.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let mut chars = token.chars();
         let dch = chars.next().ok_or("empty walk token")?;
-        let dir = match dch.to_ascii_lowercase() {
-            'n' | 'u' => Direction::North,
-            'e' | 'r' => Direction::East,
-            's' | 'd' => Direction::South,
-            'w' | 'l' => Direction::West,
-            _ => return Err(format!("unknown walk direction '{dch}' in --walk (use n/e/s/w)")),
-        };
         let rest: String = chars.collect();
         let count: usize = if rest.is_empty() { 1 } else { rest.parse().map_err(|_| format!("invalid count '{rest}' in --walk"))? };
-        for _ in 0..count {
-            state.step_player(dir, assets);
+        match dch.to_ascii_lowercase() {
+            'x' => {
+                for _ in 0..count {
+                    state.player_attack_cooldown = 0;
+                    state.player_attack(assets);
+                    state.tick_world(assets);
+                }
+            }
+            't' => {
+                for _ in 0..count {
+                    state.tick_world(assets);
+                }
+            }
+            c => {
+                let dir = match c {
+                    'n' | 'u' => Direction::North,
+                    'e' | 'r' => Direction::East,
+                    's' | 'd' => Direction::South,
+                    'w' | 'l' => Direction::West,
+                    _ => return Err(format!("unknown walk token '{dch}' in --walk (use n/e/s/w/x/t)")),
+                };
+                for _ in 0..count {
+                    state.step_player(dir, assets);
+                }
+            }
         }
     }
     Ok(())
@@ -1268,7 +1847,7 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
     }
 
     for npc in &state.npcs {
-        if npc.layer != state.player.layer || npc.building_id != state.player.building_id || npc.floor != state.player.floor {
+        if !npc.alive || npc.layer != state.player.layer || npc.building_id != state.player.building_id || npc.floor != state.player.floor {
             continue;
         }
         let sx = clip_x + (npc.cell_x * CELL_SIZE as i32 + 4) - left;
@@ -1281,7 +1860,7 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
 
     if state.player.building_id.is_none() {
         for mon in &state.monsters {
-            if mon.layer != state.player.layer {
+            if !mon.alive || mon.layer != state.player.layer {
                 continue;
             }
             let sx = clip_x + (mon.cell_x * CELL_SIZE as i32 + 4) - left;
@@ -1301,7 +1880,13 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
             SpriteDraw::Player { sx, sy } => {
                 if let Some(pc_tbl) = &assets.pcs[state.char_idx] {
                     const WALK_SEQ: [usize; 4] = [0, 1, 2, 1];
-                    let frame = if state.player_moving_ticks > 0 { WALK_SEQ[state.step_frame % 4] } else { 1 };
+                    let frame = if state.player_attack_anim > 0 {
+                        0
+                    } else if state.player_moving_ticks > 0 {
+                        WALK_SEQ[state.step_frame % 4]
+                    } else {
+                        1
+                    };
                     let shape_idx = PLAYER_ANIM_SPEC.shape_index(state.facing, frame).min(pc_tbl.len().saturating_sub(1));
                     let _ = pc_tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
                 }
@@ -1335,6 +1920,37 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
                     let _ = tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
                 }
             }
+        }
+    }
+
+    if let Some(vmis) = &assets.vmis {
+        for proj in &state.projectiles {
+            if proj.layer != state.player.layer || proj.building_id != state.player.building_id || proj.floor != state.player.floor {
+                continue;
+            }
+            let Some(shape_idx) = proj.vmis_shape else { continue };
+            let sx = clip_x + proj.px - left;
+            let sy = clip_y + proj.py - top;
+            if sx < clip_x - 24 || sx > clip_x + clip_w + 24 || sy < clip_y - 24 || sy > clip_y + clip_h + 24 {
+                continue;
+            }
+            let idx = shape_idx.min(vmis.len().saturating_sub(1));
+            let _ = vmis.blit_rgb_clipped(idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
+        }
+    }
+
+    if let Some(vexp) = &assets.vexp {
+        for exp in &state.explosions {
+            if exp.layer != state.player.layer || exp.building_id != state.player.building_id || exp.floor != state.player.floor {
+                continue;
+            }
+            let sx = clip_x + exp.px - left;
+            let sy = clip_y + exp.py - top;
+            if sx < clip_x - 24 || sx > clip_x + clip_w + 24 || sy < clip_y - 24 || sy > clip_y + clip_h + 24 {
+                continue;
+            }
+            let idx = (exp.base_shape + exp.frame as usize).min(vexp.len().saturating_sub(1));
+            let _ = vexp.blit_rgb_clipped(idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
         }
     }
 }
@@ -1402,6 +2018,11 @@ fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
             let prompt = assets.messages.format(15, None).unwrap_or_else(|| "Which game option?".into());
             let labels = state.options_labels(assets);
             ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
+        }
+        ActivePanel::PlayerDead { selected } => {
+            let prompt = if assets.combat.death_prompt.is_empty() { "You are Dead." } else { assets.combat.death_prompt.as_str() };
+            let labels = vec!["Start New Game".to_string(), "New Character".to_string(), "Quit".to_string()];
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, prompt, &labels, *selected, t);
         }
     }
 }
@@ -1630,6 +2251,29 @@ fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
             }
             _ => {}
         },
+        ActivePanel::PlayerDead { selected } => match kc {
+            Keycode::Q | Keycode::Escape => state.should_quit = true,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            Keycode::Down | Keycode::S => {
+                if *selected < 2 {
+                    *selected += 1;
+                }
+            }
+            Keycode::Return | Keycode::KpEnter | Keycode::Space => match *selected {
+                0 => state.reset_new_game(assets),
+                1 => {
+                    state.char_select_cursor = state.char_idx;
+                    state.panel = ActivePanel::None;
+                    state.mode = Mode::CharSelect;
+                }
+                _ => state.should_quit = true,
+            },
+            _ => {}
+        },
     }
 }
 
@@ -1708,10 +2352,12 @@ fn run() -> Result<(), String> {
     let start_char = cli.char_idx.unwrap_or_else(|| assets.gam.as_ref().map_or(assets.initial.char_idx, |g| g.char_idx));
     let start_phase = cli.time_override.unwrap_or_else(|| assets.gam.as_ref().map_or(DayPhase::Night, |g| g.day_phase));
     let start_facing = assets.gam.as_ref().map_or(Direction::South, |g| g.player().facing);
-    let max_hp = PLAYER_ANIM_SPEC.base_hp as i32;
+    let max_hp = assets.dialogue.max_hp_for_char(start_char);
     let start_hp = cli.hp_override.unwrap_or_else(|| assets.gam.as_ref().map_or(max_hp, |g| (g.player().hp as i32).clamp(1, max_hp))).clamp(0, max_hp);
     let item_types = assets.gam.as_ref().map(|g| g.item_types.clone()).unwrap_or_default();
     let world_items = assets.gam.as_ref().map(|g| g.world_items.clone()).unwrap_or_default();
+    let weapon_templates: Vec<WeaponTemplate> = assets.gam.as_ref().map(|g| g.item_templates.iter().map(WeaponTemplate::from_raw).collect()).unwrap_or_default();
+    let npc_records: Vec<NpcRecord> = assets.gam.as_ref().map(|g| g.npcs.clone()).unwrap_or_default();
 
     let mut state = State {
         mode: cli.mode,
@@ -1742,9 +2388,17 @@ fn run() -> Result<(), String> {
         rng_state: 0x1990_0bad,
         item_types,
         world_items,
+        weapon_templates,
+        npc_records,
         known_topics: assets.gam.as_ref().map(|g| g.known_topics.iter().map(|&v| v as usize).collect()).unwrap_or_default(),
         npcs: Vec::new(),
         monsters: Vec::new(),
+        projectiles: Vec::new(),
+        explosions: Vec::new(),
+        player_attack_cooldown: 0,
+        player_burst_left: 0,
+        player_burst_tmpl: 0,
+        player_attack_anim: 0,
         panel: ActivePanel::None,
         panel_page: 0,
         equipped_weapon: None,
@@ -1761,6 +2415,8 @@ fn run() -> Result<(), String> {
         initial_topics: Vec::new(),
         initial_items: Vec::new(),
         initial_world_items: Vec::new(),
+        initial_weapon_templates: Vec::new(),
+        initial_npc_records: Vec::new(),
         initial_machinery: Machinery::default(),
         initial_player: player,
         initial_facing: start_facing,
@@ -1773,12 +2429,16 @@ fn run() -> Result<(), String> {
     state.initial_topics = state.known_topics.clone();
     state.initial_items = state.item_types.clone();
     state.initial_world_items = state.world_items.clone();
+    state.initial_weapon_templates = state.weapon_templates.clone();
+    state.initial_npc_records = state.npc_records.clone();
     state.initial_machinery = state.machinery.clone();
     // Character select always starts a new game from GAM.099, even if --save loaded a slot.
     if let Ok(gam) = bb_assets::gam::GameState::load_initial(&game_dir) {
         state.initial_topics = gam.known_topics.iter().map(|&v| v as usize).collect();
         state.initial_items = gam.item_types.clone();
         state.initial_world_items = gam.world_items.clone();
+        state.initial_weapon_templates = gam.item_templates.iter().map(WeaponTemplate::from_raw).collect();
+        state.initial_npc_records = gam.npcs.clone();
         let p = gam.player();
         state.initial_player = PlayerPos { layer: gam.map_layer, cell_x: p.cell_x as i32, cell_y: p.cell_y as i32, building_id: p.building_id, floor: p.floor as usize };
         state.initial_facing = p.facing;
@@ -1794,6 +2454,9 @@ fn run() -> Result<(), String> {
         state.initial_facing = state.facing;
     }
     state.rebuild_monsters(&assets);
+    if state.hp <= 0 && state.mode == Mode::World {
+        state.trigger_player_death();
+    }
 
     if let Some(script) = &cli.walk_script {
         run_walk_script(script, &mut state, &assets)?;
@@ -1945,6 +2608,7 @@ fn run() -> Result<(), String> {
                         } else {
                             match kc {
                                 Keycode::Escape => state.should_quit = true,
+                                Keycode::Space => state.player_attack(&assets),
                                 Keycode::T => state.open_talk(&assets),
                                 Keycode::I => state.open_inventory(),
                                 Keycode::E => state.open_examine(&assets),

@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.13 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.14 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -32,16 +32,15 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Locked doors use the BLD locked flags, the key item (noun `0x33`, item type 22), and the special locks on entrances 68 and 80. A locked door shows `MSG.C00` 194. Opening one with the key shows `MSG.C00` 195. Debug layer keys `1`/`2`/`3` and free camera `F` still bypass exploration limits.
   - Underground machinery switches (`TYPE == 0x0100`) are checked on the cell immediately north of the player after a step. The matching switch applies its patch records, which run the original patch bytecode and copy source tiles onto destination tiles. Switch messages are composed from the strings in `GAME.EXE`.
   - Exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs, wilderness monsters, ground items, directional player facing, and the day/night cycle (`VDAY.C00..03`)
+  - Real-time combat (`Space` to attack) faithful to `GAME.EXE`: runtime-loaded weapon templates (`GAM+2198`), Warrior vs Wimp Mode monster stats (`DS:0x07f4` / `DS:0x0bb4`), melee & ranged projectiles (`VMIS.C00`), hit/deflect/explosion effects (`VEXP.C00`), ammo/clip/reserve & Oozee 3-round burst, hostile enemy & faction AI, NPC/monster death & loot drops (including roster 88's key drop and roster 112's entrance 80 unlock), and the original `GAME.EXE` player death prompt
   - Headless `--screenshot <file.png>` rendering for automated verification
 
 ### Not implemented yet
 
-- Combat. Using a weapon records it as the readied weapon and shows its use message, but nothing in the world changes because combat, projectiles, and enemy AI are not implemented.
 - Dropping items. There is no drop key.
 - Save and load. The Options entries show "Save/Load not yet implemented."
 - Joystick. The Options entry shows "Joystick not yet implemented."
 - Zone 5 (Hut #46 to the underground) is activated by using the rope (noun `0x3a`) inside that hut, but the rope is not otherwise special-cased.
-- Entrance 80 stays locked until `DS:0x2c79` is `0xfe`. That byte is roster entry 112's status (`+0x25`), which the death handler changes from `0xff` to `0xfe`. Combat is not implemented, so this cannot happen in normal play yet. The key (noun `0x33`) is carried by roster entry 88 and is only on the ground after that NPC dies, so key-locked doors are likewise unreachable without combat.
 
 ## Building and running
 
@@ -71,18 +70,19 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.13-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.14-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
 | Key | Action |
 | --- | --- |
-| `Enter` / `Space` | During the attract, jump to the Begin/Continue menu. On that menu, open character select. On the Populux TV screen, open character select. In a panel, confirm the selection or advance to the next page of a message. |
+| `Space` | In the world with no panel open, attack with the readied weapon (defaults to Dekker's fist, Varigg's fist, or Jakka's eye beam). During the attract/menus/panels, advance or confirm. |
+| `Enter` | During the attract, jump to the Begin/Continue menu. On that menu or character select, confirm. In a panel, confirm the selection or advance to the next page of a message. |
 | `Arrows` / `WASD` | Move the player. In menus, Up/Down (or W/S) change the selection. On character select, Left/Right (or A/D) change the highlighted character. Hold `Shift` to move faster, or to pan faster in free-camera mode. |
 | `T` | Talk to a nearby NPC |
 | `I` | Inventory: list carried items. `Enter`/`Space` shows the next page if the list is longer than the window, otherwise closes it. `I` or `Esc` closes it. There is no drop command. |
 | `E` | Examine a carried item. If nothing is carried, shows that message. |
-| `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is recorded as the readied weapon and shows its use message; combat is not implemented, so this has no further effect. Other items show their use message. |
+| `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is readied for `Space` attacks (auto-loading from reserve ammo if empty). Ammo items reload their matching weapon. Other items show their use message. |
 | `O` | Options: Pause game, save game, load game, Wimp Mode / Warrior Mode, use joystick, Quit. Save, load, and joystick are not implemented. |
 | `G` | Pick up a nearby ground item |
 | `F3` | Toggle the debug overlay (layer name, coordinates, collision notices). Off by default. |
@@ -97,7 +97,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.13-x86_64.AppImage` is in `~/games
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.13 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.14 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License
