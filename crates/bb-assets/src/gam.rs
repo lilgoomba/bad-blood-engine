@@ -100,8 +100,18 @@ pub struct ItemTypeDef {
     pub unknown_01: u8,
     /// Index into `item_templates` (`+2`, `0..28`, `GAME.EXE` `0x03c56`).
     pub template_idx: u8,
-    /// Remaining unverified bytes (`+3..17`).
-    pub unknown_tail: [u8; 14],
+    /// Unverified bytes at `+3..5`.
+    pub unknown_03: [u8; 2],
+    /// Noun index into `GAME.EXE` `DS:0x59ed` (`+5..7`).
+    pub noun_idx: u16,
+    /// Maximum stack/carry quantity (`+7..9`).
+    pub max_qty: u16,
+    /// Quantity currently carried by the player (`+9..11`).
+    pub carried_qty: u16,
+    /// Unified `MSG.C00` examine description message ID (`+11..13`).
+    pub examine_msg_id: u16,
+    /// Remaining unverified words (`+13..17`).
+    pub unknown_tail: [u8; 4],
 }
 
 /// One world/inventory item record from `GAM+628..2198` (`DS:0x7dfb`, 157 x 10 bytes).
@@ -275,9 +285,19 @@ impl GameState {
         let mut item_types = Vec::with_capacity(NUM_ITEM_TYPES);
         for i in 0..NUM_ITEM_TYPES {
             let off = 16 + i * 17;
-            let mut tail = [0u8; 14];
-            tail.copy_from_slice(&raw[off + 3..off + 17]);
-            item_types.push(ItemTypeDef { category: raw[off], unknown_01: raw[off + 1], template_idx: raw[off + 2], unknown_tail: tail });
+            let mut tail = [0u8; 4];
+            tail.copy_from_slice(&raw[off + 13..off + 17]);
+            item_types.push(ItemTypeDef {
+                category: raw[off],
+                unknown_01: raw[off + 1],
+                template_idx: raw[off + 2],
+                unknown_03: [raw[off + 3], raw[off + 4]],
+                noun_idx: read_u16(raw, off + 5),
+                max_qty: read_u16(raw, off + 7),
+                carried_qty: read_u16(raw, off + 9),
+                examine_msg_id: read_u16(raw, off + 11),
+                unknown_tail: tail,
+            });
         }
 
         // [2] GAM+628..2198: 157 x 10-byte world item table (DS:0x7dfb)

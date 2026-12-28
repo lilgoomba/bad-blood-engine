@@ -2,6 +2,11 @@
 
 This tracks the staged path from the initial asset/rendering foundation to a playable *Bad Blood* (1990, MS-DOS) remake engine. Defaults will preserve the original DOS game behavior; optional quality-of-life features come later.
 
+## Design Decisions
+
+- **Populux TV game viewport**: Keep the current slightly larger game viewport inside the Populux TV frame (`198×118` at `(16, 16)` in logical 320×200 coordinates) rather than shrinking it to match the smaller original DOS viewport.
+- **Future optional "full screen + HUD" mode**: Planned as a later quality-of-life option that removes the Populux TV frame and expands the playable viewport with a compact HUD. Not implemented yet.
+
 ## Packaging Policy
 
 - **Pre-beta (alpha)**: Build and distribute **Linux x86_64 AppImage only**. No original game files are bundled.
@@ -29,10 +34,11 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] Render NPCs (`VPEP.C00..01` & `VMON`), wilderness monsters (`VMON.C00..26`), and ground items (`VOBJ.C00`) on the map with directional animation, Y-sorting, and entity collision
 - [x] Day/night cycle (`VDAY.C00..03`, Dawn/Day/Dusk/Night/Underground sky backdrops + NPC schedules) and directional player sprite facing (`VPC.C00..02`)
 
-## Phase 3 — Core Gameplay Loop (Next)
+## Phase 3 — Core Gameplay Loop (In Progress — Part 1 in 0.1.0-alpha.5)
 
-- [ ] Character selection flow (Vartak, Jak, Dekker) and HUD status gauges (`VBOT.C00` bottle meter, inventory, examine, use)
-- [ ] Dialogue & message decoder for `MSG.C00` (UI strings) and `MSG.001` (NPC conversations)
+- [x] Character selection flow (Vartak, Jak, Dekker) and HUD status gauges (`VBOT.C00` bottle HP meter, Talk, Inventory, Examine, Use, and Options controls)
+- [x] Dialogue & message decoder for `MSG.C00` (UI strings) and `MSG.001` (NPC conversations) loaded at runtime, with working NPC conversations through Talk
+- [x] Move debug text overlays (layer name, coordinates, `BLOCKED`) behind a toggle (`F3` / Options / `--debug`) that is off by default
 - [ ] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`)
 - [ ] Real-time / action-RPG combat, melee/ranged projectiles (`VMIS.C00`), explosions (`VEXP.C00`), and enemy AI
 - [ ] Save/load compatibility with original `GAM.00x` save slots
@@ -42,4 +48,4 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [ ] Full intro, credits, and ending sequences (`INTRO.CON`, `INTRO.SHP`, `CREDITS.SHP`, `END.SHP`)
 - [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
 - [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
-- [ ] Optional quality-of-life improvements (key remapping, controller support, optional automap)
+- [ ] Optional quality-of-life improvements: optional "full screen + HUD" mode removing the Populux TV frame, key remapping, controller support, optional automap

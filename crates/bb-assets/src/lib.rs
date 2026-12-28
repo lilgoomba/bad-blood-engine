@@ -10,6 +10,7 @@ pub mod gamedir;
 pub mod gen;
 pub mod lzw;
 pub mod map;
+pub mod msg;
 pub mod palette;
 pub mod shape;
 pub mod world;

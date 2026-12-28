@@ -204,3 +204,24 @@ fn decodes_gam_gen_vday_vpep_vobj_vmon() {
         assert!(vmon.len() >= 10, "VMON.C{m:02} had only {} shapes", vmon.len());
     }
 }
+
+#[test]
+fn decodes_messages_dialogue_db_and_vbot() {
+    let Some(dir) = game_dir() else { return };
+
+    let msgs = bb_assets::msg::MessageTable::load(&dir).unwrap();
+    assert_eq!(msgs.ui_strings.len(), 228);
+    assert!(msgs.dialogue_strings.len() >= 280);
+    assert!(msgs.get(0).is_some());
+    assert!(msgs.get(228).is_some());
+
+    let dlg = bb_assets::msg::DialogueDb::load(&dir).unwrap();
+    assert!(dlg.nouns.len() >= 190);
+    assert!(dlg.talk_menu.len() >= 8);
+    assert_eq!(dlg.npcs.len(), 78);
+    assert!(dlg.chitchat_for(0, 0).is_some());
+    assert!(!dlg.npc_topics(0).is_empty());
+
+    let vbot = ShapeTable::from_lzw(&dir.read_file("VBOT.C00").unwrap()).unwrap();
+    assert_eq!(vbot.len(), 2);
+}
