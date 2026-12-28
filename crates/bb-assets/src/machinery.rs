@@ -22,6 +22,7 @@ const GAM_PATCHES: usize = 13483;
 #[derive(Clone, Debug)]
 struct PatchRecord {
     ds: u16,
+    gam_off: usize,
     bytes: Vec<u8>,
 }
 
@@ -98,7 +99,7 @@ impl Machinery {
                 if bytes.len() >= 8 {
                     bytes[6..8].copy_from_slice(&dg[ds as usize + 6..ds as usize + 8]);
                 }
-                records.push(PatchRecord { ds, bytes });
+                records.push(PatchRecord { ds, gam_off, bytes });
             }
             gam_off += sz;
         }
@@ -120,6 +121,50 @@ impl Machinery {
 
     pub fn is_loaded(&self) -> bool {
         self.loaded
+    }
+
+    /// Reloads all patch records from a 14,655-byte `GAM` buffer, restoring the
+    /// runtime script pointer at `+6..8` from `GAME.EXE` just like `GAME.EXE`'s loader.
+    pub fn load_from_gam(&mut self, gam: &[u8]) {
+        if !self.loaded {
+            return;
+        }
+        for rec in &mut self.records {
+            let sz = rec.bytes.len();
+            if rec.gam_off + sz <= gam.len() {
+                rec.bytes.copy_from_slice(&gam[rec.gam_off..rec.gam_off + sz]);
+                if rec.bytes.len() >= 8 && (rec.ds as usize) + 8 <= self.dgroup.len() {
+                    rec.bytes[6..8].copy_from_slice(&self.dgroup[rec.ds as usize + 6..rec.ds as usize + 8]);
+                }
+            }
+        }
+    }
+
+    /// Writes all live patch records back into a 14,655-byte `GAM` buffer at their
+    /// exact `DS:0x6006` offsets (`GAM+13483..14655`).
+    pub fn write_to_gam(&self, gam: &mut [u8]) {
+        if !self.loaded {
+            return;
+        }
+        for rec in &self.records {
+            let sz = rec.bytes.len();
+            if rec.gam_off + sz <= gam.len() {
+                gam[rec.gam_off..rec.gam_off + sz].copy_from_slice(&rec.bytes);
+            }
+        }
+    }
+
+    /// Restores the unmodified map tile data captured at load time before re-applying
+    /// saved patch records.
+    pub fn restore_originals(&self, maps: &mut [WorldMap; 3]) {
+        if !self.loaded {
+            return;
+        }
+        for l in 0..3 {
+            if self.originals[l].len() == maps[l].tiles.len() {
+                maps[l].tiles.copy_from_slice(&self.originals[l]);
+            }
+        }
     }
 
     fn record_index(&self, ds: u16) -> Option<usize> {

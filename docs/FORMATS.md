@@ -115,7 +115,12 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 | `+4823` | 1,336 B | various | Includes `+5857` `map_layer` (`DS:0x79a3`), `+5863` `on_boat` (`DS:0x77ce`), and unverified story/runtime flags preserved verbatim |
 | `+6159` | 6,862 B | `DS:0x17c4` | 146 × 47-byte NPC roster: 4 × 9-byte time-of-day schedules (`i16 x, i16 y, u8 layer, u8 floor, i8 building_id, u8 wander_radius, u8 pose_shape`) + 11 bytes metadata (`+0x24` faction, `+0x25` respawn_timer, `+0x26` npc_id, `+0x27` `VPEP` start shape, `+0x28` `VPEP` frame count, `+0x2a` facing, `+0x2b` `i8 monster_type`: `>=0` uses `VMON.Cxx`, `<0` uses `VPEP.C0x`) |
 | `+13047` | 2 B | `DS:0x9a17` | Day/night phase (`0`=Dawn, `1`=Day, `2`=Dusk, `3`=Night; resets countdown `DS:0x9c67` to `0x0c00`) |
+| `+13049` | 4 B | `DS:0x9c67` | Phase countdown ticks remaining (`0x0c00` per cycle) |
 | `+13053` | 156 B | `DS:0x4b7b` | Game clock/timer block |
+| `+13211` | 2 B | `DS:0x7798` | Key possession flag (noun `0x33`) |
+| `+13213` | 2 B | `DS:0xaace` | Active character index copy |
+| `+13219` | 2 B | `DS:0x5f8e` | Sealed entrance index (`68`, cleared to `0xffff` by event 10) |
+| `+13223` | 2 B | `DS:0x5d3b` | Wimp Mode flag (`0` = Warrior, `1` = Wimp) |
 | `+13227` | 256 B | `DS:0x3402` | 16 × 16-byte trigger/portal zones |
 | `+13483` | 1,172 B | `DS:0x370a..3e44` | 35 dynamic map/door/switch patch records (preserved verbatim until Phase 3) |
 
@@ -167,3 +172,11 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - `DS:0x2c79` is byte `+0x25` of NPC roster entry 112 (roster base `DS:0x17c4`, 47 bytes each). It is not a world-item owner byte: world items start at `DS:0x7dfb`. The death handler at `0x747e` writes `0xfe` to `[roster * 47 + 0x17e9]` when that status is `0xff`. Entrance 80 checks this byte for `0xfe` (`0xa6a2`).
 - `DS:0x7798` is set when an item whose noun is `0x33` is picked up (`0x3cfa`). In `GAM.099`, item type 22 is owned by roster entry 88.
 - Event `11` (`0x4b0d`) sets `DS:0x2ca8`, roster 113's status byte, not `DS:0x2c79`.
+
+### Save/Load UI Strings (`GAME.EXE` & `MSG.C00`)
+
+- Three save slots: `GAM.000`, `GAM.001`, `GAM.002` (14,655 bytes each), plus `GAM.099` as the initial new-game template.
+- `MSG.C00[196]` (`0xc4`): slot-picker prompt (`"Which game number?"`).
+- `GAME.EXE` `DS:0x33f5`: save-name input prompt (`"Save Name: "`, up to 12 characters stored at `GAM+0..16`).
+- `GAME.EXE` `DS:0x07e2`: empty-slot placeholder (`"..."`).
+- Equipped weapon item type is stored in player entity slot 0 at `GAM+3335 + 0x59` (`DS:0x8486`).

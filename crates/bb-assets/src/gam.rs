@@ -6,12 +6,19 @@
 //! Fields whose purpose has not been verified in `GAME.EXE` are explicitly preserved
 //! as raw/unknown bytes rather than guessed.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use crate::gamedir::GameDir;
 use crate::world::Direction;
 use crate::{AssetError, Result};
 
 /// Exact byte length of `GAM.000`, `GAM.001`, `GAM.002`, and `GAM.099`.
 pub const GAM_FILE_SIZE: usize = 14_655;
+/// Number of player save slots in MS-DOS Bad Blood (`GAM.000`, `GAM.001`, `GAM.002`).
+pub const NUM_SAVE_SLOTS: u8 = 3;
+/// Maximum save-name length accepted by `GAME.EXE` `0x0e80:0x1d48` (`push 0x0c`).
+pub const MAX_SAVE_NAME_LEN: usize = 12;
 
 /// Number of item-type definitions at `GAM+16..628` (`DS:0x97ac`, 36 x 17 B).
 pub const NUM_ITEM_TYPES: usize = 36;
@@ -253,12 +260,18 @@ pub struct GameState {
     pub on_boat: bool,
     pub npcs: Vec<NpcRecord>,
     pub day_phase: DayPhase,
+    /// Remaining ticks in the current day/night phase (`GAM+13049..13053`, `DS:0x9c67`).
+    pub phase_ticks_left: u32,
     pub phase_clock_raw: u16,
+    /// Wimp Mode flag (`GAM+13223..13225`, `DS:0x5d3b`).
+    pub wimp_mode: bool,
     pub triggers: Vec<TriggerZone>,
     /// Unverified story flags and dynamic map-patch bytes from `GAM+4823..6159`
     /// and `GAM+13483..14655` preserved verbatim until Phase 3.
     pub unknown_mid_state: Vec<u8>,
     pub unknown_patch_records: Vec<u8>,
+    /// Exact 14,655-byte raw `GAM` buffer used as the base for lossless serialization.
+    pub raw: Vec<u8>,
 }
 
 impl GameState {
@@ -395,8 +408,13 @@ impl GameState {
 
         // [23] GAM+13047..13049: day/night phase (0..3)
         let day_phase = DayPhase::from_u16(read_u16(raw, 13047));
+        // [24] GAM+13049..13053: phase countdown ticks (DS:0x9c67)
+        let phase_ticks_raw = u32::from_le_bytes([raw[13049], raw[13050], raw[13051], raw[13052]]);
+        let phase_ticks_left = if phase_ticks_raw == 0 { PHASE_TICKS_PER_CYCLE } else { phase_ticks_raw };
         // [25] GAM+13053..13055: clock/timer base (DS:0x4b7b)
         let phase_clock_raw = read_u16(raw, 13053);
+        // [33] GAM+13223..13225: Wimp Mode flag (DS:0x5d3b)
+        let wimp_mode = read_u16(raw, 13223) != 0;
 
         // [35] GAM+13227..13483: 16 x 16-byte trigger/portal zones (DS:0x3402)
         let mut triggers = Vec::with_capacity(NUM_TRIGGERS);
@@ -420,19 +438,7 @@ impl GameState {
 
         Ok(Self {
             save_name,
-            known_topics: {
-                let mut kt = Vec::new();
-                let mut toff = 5345;
-                while toff + 2 <= 5445 {
-                    let v = read_u16(raw, toff);
-                    if v == 0xffff || v == 0 {
-                        break;
-                    }
-                    kt.push(v & 0x7fff);
-                    toff += 2;
-                }
-                kt
-            },
+            known_topics,
             item_types,
             world_items,
             item_templates,
@@ -442,16 +448,243 @@ impl GameState {
             on_boat,
             npcs,
             day_phase,
+            phase_ticks_left,
             phase_clock_raw,
+            wimp_mode,
             triggers,
             unknown_mid_state: raw[4823..6159].to_vec(),
             unknown_patch_records: raw[13483..14655].to_vec(),
+            raw: raw.to_vec(),
         })
     }
 
     /// Convenience accessor for the player's active entity slot (slot 0).
     pub fn player(&self) -> &ActiveEntity {
         &self.active_entities[0]
+    }
+
+    /// Serializes this `GameState` back into an exact 14,655-byte MS-DOS `GAM.00x` buffer.
+    ///
+    /// Starts from `self.raw` (when present) so every unverified field is preserved verbatim,
+    /// then patches all decoded fields at their exact `GAME.EXE` `DS:0x6006` save-table offsets.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = if self.raw.len() == GAM_FILE_SIZE { self.raw.clone() } else { vec![0u8; GAM_FILE_SIZE] };
+
+        // [0] GAM+0..16: save slot name (null-terminated ASCII, max 15 chars + NUL)
+        out[0..16].fill(0);
+        let name_bytes = self.save_name.as_bytes();
+        let nlen = name_bytes.len().min(15);
+        out[0..nlen].copy_from_slice(&name_bytes[..nlen]);
+
+        // [1] GAM+16..628: 36 x 17-byte item type definitions (DS:0x97ac)
+        for (i, it) in self.item_types.iter().take(NUM_ITEM_TYPES).enumerate() {
+            let off = 16 + i * 17;
+            out[off] = it.category;
+            out[off + 1] = it.unknown_01;
+            out[off + 2] = it.template_idx;
+            out[off + 3..off + 5].copy_from_slice(&it.unknown_03);
+            write_u16(&mut out, off + 5, it.noun_idx);
+            write_u16(&mut out, off + 7, it.max_qty);
+            write_u16(&mut out, off + 9, it.carried_qty);
+            write_u16(&mut out, off + 11, it.examine_msg_id);
+            write_u16(&mut out, off + 13, it.use_msg_id);
+            out[off + 15..off + 17].copy_from_slice(&it.unknown_tail);
+        }
+
+        // [2] GAM+628..2198: 157 x 10-byte world item instances (DS:0x7dfb)
+        for (i, wi) in self.world_items.iter().take(NUM_WORLD_ITEMS).enumerate() {
+            let off = 628 + i * 10;
+            out[off] = wi.owner;
+            out[off + 1] = wi.flags_or_qty;
+            out[off + 2] = wi.item_type;
+            out[off + 3] = wi.building_id.map_or(-1i8, |b| b as i8) as u8;
+            out[off + 4] = wi.floor;
+            out[off + 5] = wi.layer;
+            write_i16(&mut out, off + 6, wi.cell_x);
+            write_i16(&mut out, off + 8, wi.cell_y);
+        }
+
+        // [3] GAM+2198..3329: 29 x 39-byte item/weapon templates (DS:0x404e)
+        for (i, tmpl) in self.item_templates.iter().take(NUM_ITEM_TEMPLATES).enumerate() {
+            let off = 2198 + i * 39;
+            out[off..off + 39].copy_from_slice(&tmpl.raw);
+        }
+
+        // [6] GAM+3333..3335 & [28] GAM+13213..13215: active character index (DS:0x777c, DS:0xaace)
+        let char_u16 = (self.char_idx.min(2)) as u16;
+        write_u16(&mut out, 3333, char_u16);
+        write_u16(&mut out, 13213, char_u16);
+
+        // [7] GAM+3335..4823: 16 x 93-byte active entity slots (DS:0x842d)
+        for (i, ent) in self.active_entities.iter().take(NUM_ACTIVE_ENTITIES).enumerate() {
+            let off = 3335 + i * 93;
+            let mut slot = ent.raw;
+            write_u16(&mut slot, 0, ent.active_state);
+            write_i16(&mut slot, 6, ent.cell_x);
+            write_i16(&mut slot, 8, ent.cell_y);
+            write_i16(&mut slot, 10, ent.building_id.map_or(-1i16, |b| b as i16));
+            write_u16(&mut slot, 12, ent.floor as u16);
+            slot[0x0e] = ent.monster_type as u8;
+            slot[0x0f] = ent.sprite_mode;
+            slot[0x18] = ent.npc_id;
+            slot[0x19] = ent.attitude;
+            write_u16(&mut slot, 0x34, dir_to_u16(ent.facing));
+            write_i16(&mut slot, 0x3e, ent.hp);
+            slot[0x57] = ent.layer;
+            out[off..off + 93].copy_from_slice(&slot);
+        }
+
+        // [11] GAM+5343..5345: known_topics count (DS:0x5d43)
+        // [12] GAM+5345..5857: known_topics list (DS:0x5d45, up to 50 u16 entries + 0xffff)
+        let topic_count = self.known_topics.len().min(50);
+        write_u16(&mut out, 5343, topic_count as u16);
+        out[5345..5447].fill(0);
+        for (i, &t) in self.known_topics.iter().take(topic_count).enumerate() {
+            write_u16(&mut out, 5345 + i * 2, t & 0x7fff);
+        }
+        write_u16(&mut out, 5345 + topic_count * 2, 0xffff);
+
+        // [13] GAM+5857..5859 & [17] GAM+5865..5867: map layer (DS:0x79a3)
+        let layer_u16 = self.map_layer.min(2) as u16;
+        write_u16(&mut out, 5857, layer_u16);
+        write_u16(&mut out, 5865, layer_u16);
+
+        // [16] GAM+5863..5865: watercraft flag (DS:0x77ce)
+        write_u16(&mut out, 5863, if self.on_boat { 1 } else { 0 });
+
+        // [19] GAM+6159..13021: 146 x 47-byte NPC roster (DS:0x17c4)
+        for (i, npc) in self.npcs.iter().take(NUM_NPCS).enumerate() {
+            let off = 6159 + i * 47;
+            for (p, s) in npc.schedule.iter().enumerate() {
+                let so = off + p * 9;
+                write_i16(&mut out, so, s.cell_x);
+                write_i16(&mut out, so + 2, s.cell_y);
+                out[so + 4] = s.layer;
+                out[so + 5] = s.floor;
+                out[so + 6] = s.building_id.map_or(-1i8, |b| b as i8) as u8;
+                out[so + 7] = s.wander_radius;
+                out[so + 8] = s.pose_shape;
+            }
+            let mo = off + 36;
+            out[mo] = npc.faction;
+            out[mo + 1] = npc.respawn_timer as u8;
+            out[mo + 2] = npc.npc_id;
+            out[mo + 3] = npc.vpep_start_shape;
+            out[mo + 4] = npc.vpep_frame_count;
+            out[mo + 5] = npc.unknown_29;
+            out[mo + 6] = dir_to_u16(npc.default_facing) as u8;
+            out[mo + 7] = npc.monster_type as u8;
+            out[mo + 8..mo + 11].copy_from_slice(&npc.unknown_tail);
+        }
+
+        // [23] GAM+13047..13049: day/night phase (DS:0x9a17)
+        write_u16(&mut out, 13047, self.day_phase as u16);
+        // [24] GAM+13049..13053: phase countdown ticks (DS:0x9c67)
+        out[13049..13053].copy_from_slice(&self.phase_ticks_left.to_le_bytes());
+        // [25] GAM+13053..13055: clock/timer base (DS:0x4b7b)
+        write_u16(&mut out, 13053, self.phase_clock_raw);
+        // [33] GAM+13223..13225: Wimp Mode flag (DS:0x5d3b)
+        write_u16(&mut out, 13223, if self.wimp_mode { 1 } else { 0 });
+
+        // [35] GAM+13227..13483: 16 x 16-byte trigger/portal zones (DS:0x3402)
+        for (i, trig) in self.triggers.iter().take(NUM_TRIGGERS).enumerate() {
+            let off = 13227 + i * 16;
+            out[off..off + 16].copy_from_slice(&trig.raw);
+        }
+
+        out
+    }
+}
+
+/// Summary metadata for one save slot (`GAM.000`..`GAM.002`), used by slot pickers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveSlotSummary {
+    pub slot: u8,
+    pub save_name: String,
+    pub char_idx: usize,
+    pub day_phase: DayPhase,
+    pub map_layer: u8,
+    pub hp: i16,
+    pub from_user_dir: bool,
+}
+
+/// Writable user save directory with read-only fallback to original DOS `GAM.00x`
+/// files in the user's game directory.
+#[derive(Clone, Debug)]
+pub struct SaveStore {
+    dir: PathBuf,
+}
+
+impl SaveStore {
+    /// Creates a `SaveStore` backed by an explicit directory (e.g. `--save-dir`).
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Default writable user save directory:
+    /// `$XDG_DATA_HOME/bad-blood-engine/saves` or `~/.local/share/bad-blood-engine/saves`.
+    pub fn default_dir() -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("bad-blood-engine").join("saves");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join(".local").join("share").join("bad-blood-engine").join("saves");
+            }
+        }
+        PathBuf::from("saves")
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn slot_path(&self, slot: u8) -> PathBuf {
+        self.dir.join(format!("GAM.{slot:03}"))
+    }
+
+    /// Reads raw `GAM.{slot:03}` bytes, checking the writable user save directory first
+    /// and falling back to original DOS `GAM.{slot:03}` in `game_dir`.
+    pub fn read_slot(&self, game_dir: &GameDir, slot: u8) -> Result<(Vec<u8>, bool)> {
+        let user_path = self.slot_path(slot);
+        if user_path.is_file() {
+            let bytes = fs::read(&user_path)?;
+            if bytes.len() == GAM_FILE_SIZE {
+                return Ok((bytes, true));
+            }
+        }
+        let name = format!("GAM.{slot:03}");
+        let bytes = game_dir.read_file(&name)?;
+        Ok((bytes, false))
+    }
+
+    /// Writes a 14,655-byte `GAM.{slot:03}` save file into the writable user save directory.
+    /// Never modifies `game_dir`.
+    pub fn write_slot(&self, slot: u8, bytes: &[u8]) -> Result<PathBuf> {
+        if bytes.len() != GAM_FILE_SIZE {
+            return Err(AssetError::InvalidFormat(format!("GAM save size {} does not match expected {}", bytes.len(), GAM_FILE_SIZE)));
+        }
+        fs::create_dir_all(&self.dir)?;
+        let path = self.slot_path(slot);
+        fs::write(&path, bytes)?;
+        Ok(path)
+    }
+
+    /// Returns metadata for slot `0..3` if a valid `GAM.00x` exists in the user save
+    /// directory or the game directory.
+    pub fn slot_summary(&self, game_dir: &GameDir, slot: u8) -> Option<SaveSlotSummary> {
+        let (bytes, from_user_dir) = self.read_slot(game_dir, slot).ok()?;
+        let gs = GameState::parse(&bytes).ok()?;
+        Some(SaveSlotSummary { slot, save_name: gs.save_name.clone(), char_idx: gs.char_idx, day_phase: gs.day_phase, map_layer: gs.map_layer, hp: gs.player().hp, from_user_dir })
+    }
+
+    /// Returns true if any save slot (`0..NUM_SAVE_SLOTS`) exists.
+    pub fn any_save_exists(&self, game_dir: &GameDir) -> bool {
+        (0..NUM_SAVE_SLOTS).any(|s| self.slot_summary(game_dir, s).is_some())
     }
 }
 
@@ -463,6 +696,26 @@ fn read_u16(buf: &[u8], off: usize) -> u16 {
 #[inline]
 fn read_i16(buf: &[u8], off: usize) -> i16 {
     i16::from_le_bytes([buf[off], buf[off + 1]])
+}
+
+#[inline]
+fn write_u16(buf: &mut [u8], off: usize, v: u16) {
+    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn write_i16(buf: &mut [u8], off: usize, v: i16) {
+    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn dir_to_u16(d: Direction) -> u16 {
+    match d {
+        Direction::North => 0,
+        Direction::East => 1,
+        Direction::South => 2,
+        Direction::West => 3,
+    }
 }
 
 #[inline]
@@ -535,5 +788,58 @@ mod tests {
     #[test]
     fn rejects_wrong_size_gam() {
         assert!(GameState::parse(&[0u8; 100]).is_err());
+    }
+
+    #[test]
+    fn round_trip_serialization_preserves_fields_and_unknown_bytes() {
+        let mut buf = vec![0u8; GAM_FILE_SIZE];
+        buf[5000] = 0xab; // unverified mid-state byte
+        buf[14000] = 0xcd; // unverified patch byte
+        let mut gs = GameState::parse(&buf).expect("valid GAM");
+        gs.save_name = "ZeroTown".into();
+        gs.char_idx = 1;
+        gs.map_layer = 2;
+        gs.on_boat = true;
+        gs.day_phase = DayPhase::Dusk;
+        gs.phase_ticks_left = 1234;
+        gs.wimp_mode = true;
+        gs.known_topics = vec![0x77, 0x12, 0x34];
+        gs.active_entities[0].active_state = 1;
+        gs.active_entities[0].cell_x = 512;
+        gs.active_entities[0].cell_y = 256;
+        gs.active_entities[0].building_id = Some(46);
+        gs.active_entities[0].floor = 1;
+        gs.active_entities[0].facing = Direction::West;
+        gs.active_entities[0].hp = 19;
+        gs.active_entities[0].layer = 2;
+        gs.active_entities[0].raw[0x59] = 5;
+        gs.item_types[3].carried_qty = 4;
+        gs.world_items[10] = WorldItem { owner: 0xff, flags_or_qty: 2, item_type: 22, building_id: None, floor: 0, layer: 1, cell_x: 333, cell_y: 444 };
+        gs.npcs[88].respawn_timer = -2; // 0xfe dead
+
+        let out = gs.to_bytes();
+        assert_eq!(out.len(), GAM_FILE_SIZE);
+        assert_eq!(out[5000], 0xab);
+        assert_eq!(out[14000], 0xcd);
+
+        let gs2 = GameState::parse(&out).expect("re-parse");
+        assert_eq!(gs2.save_name, "ZeroTown");
+        assert_eq!(gs2.char_idx, 1);
+        assert_eq!(gs2.map_layer, 2);
+        assert!(gs2.on_boat);
+        assert_eq!(gs2.day_phase, DayPhase::Dusk);
+        assert_eq!(gs2.phase_ticks_left, 1234);
+        assert!(gs2.wimp_mode);
+        assert_eq!(gs2.known_topics, vec![0x77, 0x12, 0x34]);
+        assert_eq!((gs2.player().cell_x, gs2.player().cell_y), (512, 256));
+        assert_eq!(gs2.player().building_id, Some(46));
+        assert_eq!(gs2.player().floor, 1);
+        assert_eq!(gs2.player().facing, Direction::West);
+        assert_eq!(gs2.player().hp, 19);
+        assert_eq!(gs2.player().raw[0x59], 5);
+        assert_eq!(gs2.item_types[3].carried_qty, 4);
+        assert_eq!(gs2.world_items[10], gs.world_items[10]);
+        assert_eq!(gs2.npcs[88].respawn_timer, -2);
+        assert!(!gs2.npcs[88].is_present());
     }
 }

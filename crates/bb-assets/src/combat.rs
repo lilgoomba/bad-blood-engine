@@ -11,6 +11,8 @@ use crate::{AssetError, Result};
 
 const DGROUP_OFF: usize = 0x15770;
 const DEATH_PROMPT_DS: usize = 0x01d5;
+const EMPTY_SLOT_LABEL_DS: usize = 0x07e2;
+const SAVE_NAME_PROMPT_DS: usize = 0x33f5;
 const WARRIOR_MONSTERS_DS: usize = 0x07f4;
 const WIMP_MONSTERS_DS: usize = 0x0bb4;
 const DROP_CHANCE_DS: usize = 0x115e;
@@ -94,6 +96,13 @@ impl WeaponTemplate {
             muzzle_offsets,
             sfx_id,
         }
+    }
+
+    /// Writes live ammo counters (`loaded_ammo` at `+0x17`, `reserve_ammo` at `+0x1b`)
+    /// back into the raw 39-byte `GAM` template record, preserving all other bytes.
+    pub fn write_into_raw(&self, raw: &mut ItemTemplateRaw) {
+        raw.raw[0x17..0x19].copy_from_slice(&self.loaded_ammo.to_le_bytes());
+        raw.raw[0x1b..0x1d].copy_from_slice(&self.reserve_ammo.to_le_bytes());
     }
 
     #[inline]
@@ -225,6 +234,10 @@ pub struct CombatTables {
     pub fallback_nouns: [u8; 4],
     /// Player death prompt loaded from `GAME.EXE` `DS:0x01d5`.
     pub death_prompt: String,
+    /// Save-name input prompt loaded from `GAME.EXE` `DS:0x33f5` (`"Save Name: "`).
+    pub save_name_prompt: String,
+    /// Empty save-slot placeholder loaded from `GAME.EXE` `DS:0x07e2` (`"..."`).
+    pub empty_slot_label: String,
 }
 
 impl Default for CombatTables {
@@ -250,6 +263,8 @@ impl Default for CombatTables {
             fallback_weights: [15, 40, 30, 15],
             fallback_nouns: [40, 42, 41, 43],
             death_prompt: String::new(),
+            save_name_prompt: "Save Name: ".to_string(),
+            empty_slot_label: "...".to_string(),
         }
     }
 }
@@ -291,10 +306,22 @@ impl CombatTables {
         let mut fallback_nouns = [0u8; 4];
         fallback_nouns.copy_from_slice(&dg[FALLBACK_NOUNS_DS..FALLBACK_NOUNS_DS + 4]);
 
-        let end = dg[DEATH_PROMPT_DS..].iter().position(|&b| b == 0).unwrap_or(0);
-        let death_prompt = String::from_utf8_lossy(&dg[DEATH_PROMPT_DS..DEATH_PROMPT_DS + end]).to_string();
+        let read_z = |off: usize, fallback: &str| -> String {
+            if off >= dg.len() {
+                return fallback.to_string();
+            }
+            let end = dg[off..].iter().position(|&b| b == 0).unwrap_or(0);
+            if end == 0 {
+                fallback.to_string()
+            } else {
+                String::from_utf8_lossy(&dg[off..off + end]).to_string()
+            }
+        };
+        let death_prompt = read_z(DEATH_PROMPT_DS, "");
+        let save_name_prompt = read_z(SAVE_NAME_PROMPT_DS, "Save Name: ");
+        let empty_slot_label = read_z(EMPTY_SLOT_LABEL_DS, "...");
 
-        Ok(Self { warrior, wimp, factions, drop_chance, drop_nouns, fallback_weights, fallback_nouns, death_prompt })
+        Ok(Self { warrior, wimp, factions, drop_chance, drop_nouns, fallback_weights, fallback_nouns, death_prompt, save_name_prompt, empty_slot_label })
     }
 
     #[inline]

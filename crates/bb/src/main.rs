@@ -8,7 +8,7 @@ use bb_assets::combat::{
     VEXP_HIT_SHAPE,
 };
 use bb_assets::font::Font8x8;
-use bb_assets::gam::{DayPhase, GameState, ItemTypeDef, NpcRecord, WorldItem, PHASE_TICKS_PER_CYCLE};
+use bb_assets::gam::{DayPhase, GameState, ItemTemplateRaw, ItemTypeDef, NpcRecord, SaveStore, WorldItem, GAM_FILE_SIZE, MAX_SAVE_NAME_LEN, NUM_SAVE_SLOTS, NUM_WORLD_ITEMS, PHASE_TICKS_PER_CYCLE};
 use bb_assets::gamedir::GameDir;
 use bb_assets::gen::{monster_anim_spec, vpep_file_index, MonsterGenTable, PLAYER_ANIM_SPEC};
 use bb_assets::machinery::Machinery;
@@ -18,7 +18,7 @@ use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
 use bb_assets::world::{collides_with_entity, step_delta, try_step, try_step_story, BuildingData, Direction, InitialState, PlayerPos, StepOutcome, StoryState};
 use sdl2::event::Event;
-use sdl2::keyboard::{Keycode, Scancode};
+use sdl2::keyboard::{Keycode, Mod, Scancode};
 use sdl2::pixels::PixelFormatEnum;
 use std::fs::File;
 use std::io::BufWriter;
@@ -49,6 +49,9 @@ enum StartupPanel {
     ExamineDesc,
     Use,
     Options,
+    SaveSlots,
+    LoadSlots,
+    SaveName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +85,15 @@ enum ActivePanel {
     Examine { selected: usize },
     Use { selected: usize },
     Options { selected: usize },
+    SaveSlotSelect { selected: usize },
+    SaveNameInput { slot: u8, name: String },
+    LoadSlotSelect { selected: usize, from_title: bool },
     PlayerDead { selected: usize },
 }
 
 struct Cli {
     game_dir: Option<PathBuf>,
+    save_dir: Option<PathBuf>,
     mode: Mode,
     save_slot: u8,
     map_layer: Option<u8>,
@@ -113,6 +120,7 @@ impl Default for Cli {
     fn default() -> Self {
         Self {
             game_dir: None,
+            save_dir: None,
             mode: Mode::Title,
             save_slot: 99,
             map_layer: None,
@@ -148,6 +156,10 @@ fn parse_cli() -> Result<Cli, String> {
                 let p = args.next().ok_or("--game-dir requires a path")?;
                 cli.game_dir = Some(PathBuf::from(p));
             }
+            "--save-dir" => {
+                let p = args.next().ok_or("--save-dir requires a path")?;
+                cli.save_dir = Some(PathBuf::from(p));
+            }
             "--mode" => {
                 let m = args.next().ok_or("--mode requires title|charselect|tv|world")?;
                 cli.mode = match m.as_str() {
@@ -170,6 +182,9 @@ fn parse_cli() -> Result<Cli, String> {
                     "examine-desc" => StartupPanel::ExamineDesc,
                     "use" => StartupPanel::Use,
                     "options" | "opts" => StartupPanel::Options,
+                    "save-slots" | "save" => StartupPanel::SaveSlots,
+                    "load-slots" | "load" => StartupPanel::LoadSlots,
+                    "save-name" => StartupPanel::SaveName,
                     _ => return Err(format!("unknown --panel '{p}'")),
                 });
             }
@@ -267,6 +282,7 @@ fn print_help() {
     println!();
     println!("USAGE: bb [OPTIONS]");
     println!("  --game-dir <PATH>            Path to Bad Blood DOS folder (or set BB_GAME_DIR)");
+    println!("  --save-dir <PATH>            Directory for writable GAM.00x saves (default: XDG data dir)");
     println!("  --mode title|charselect|tv|world  Initial view mode (default: title)");
     println!("  --panel talk|inventory|examine|use|options  Open HUD panel immediately");
     println!("  --save 0|1|2|99              GAM slot to load (default: 99 new game)");
@@ -354,7 +370,7 @@ struct Assets {
 }
 
 impl Assets {
-    fn load(dir: &GameDir, save_slot: u8) -> bb_assets::Result<Self> {
+    fn load(dir: &GameDir, save_store: &SaveStore, save_slot: u8) -> bb_assets::Result<Self> {
         let vpal = Palette::from_lzw(&dir.read_file("VPAL.C00")?)?;
         let tpal = dir.read_file("TITLEPAL.VGA").ok().and_then(|b| Palette::from_iff_pbm(&b).ok()).unwrap_or_else(|| vpal.clone());
         let intropal = dir.read_file("INTROPAL.VGA").ok().and_then(|b| Palette::from_iff_pbm(&b).ok()).unwrap_or_else(|| tpal.clone());
@@ -378,7 +394,7 @@ impl Assets {
         let maps = [WorldMap::load(dir, 0)?, WorldMap::load(dir, 1)?, WorldMap::load(dir, 2)?];
         let buildings = BuildingData::load(dir).unwrap_or_default();
         let initial = InitialState::load_or_default(dir);
-        let gam = GameState::load(dir, save_slot).ok().or_else(|| GameState::load_initial(dir).ok());
+        let gam = save_store.read_slot(dir, save_slot).ok().and_then(|(b, _)| GameState::parse(&b).ok()).or_else(|| GameState::load_initial(dir).ok());
         let gen = MonsterGenTable::load(dir).ok();
         let messages = MessageTable::load(dir).unwrap_or_default();
         let dialogue = DialogueDb::load(dir).unwrap_or_default();
@@ -523,6 +539,7 @@ struct State {
     rng_state: u32,
     item_types: Vec<ItemTypeDef>,
     world_items: Vec<WorldItem>,
+    raw_item_templates: Vec<ItemTemplateRaw>,
     weapon_templates: Vec<WeaponTemplate>,
     npc_records: Vec<NpcRecord>,
     known_topics: Vec<usize>,
@@ -547,6 +564,11 @@ struct State {
     debug_until: Instant,
 
     should_quit: bool,
+    save_store: SaveStore,
+    base_gam_raw: Vec<u8>,
+    last_save_slot: Option<u8>,
+    on_boat: bool,
+    phase_clock_raw: u16,
     story: StoryState,
     machinery: Machinery,
     maps: [WorldMap; 3],
@@ -554,6 +576,8 @@ struct State {
     initial_topics: Vec<usize>,
     initial_items: Vec<ItemTypeDef>,
     initial_world_items: Vec<WorldItem>,
+    initial_raw_templates: Vec<ItemTemplateRaw>,
+    initial_gam_raw: Vec<u8>,
     initial_weapon_templates: Vec<WeaponTemplate>,
     initial_npc_records: Vec<NpcRecord>,
     initial_machinery: Machinery,
@@ -568,11 +592,16 @@ impl State {
         self.known_topics = self.initial_topics.clone();
         self.item_types = self.initial_items.clone();
         self.world_items = self.initial_world_items.clone();
+        self.raw_item_templates = self.initial_raw_templates.clone();
+        self.base_gam_raw = self.initial_gam_raw.clone();
         self.weapon_templates = self.initial_weapon_templates.clone();
         self.npc_records = self.initial_npc_records.clone();
         self.machinery = self.initial_machinery.clone();
         self.player = self.initial_player;
         self.facing = self.initial_facing;
+        self.day_phase = DayPhase::Night;
+        self.phase_ticks_left = PHASE_TICKS_PER_CYCLE;
+        self.on_boat = false;
         self.max_hp = assets.dialogue.max_hp_for_char(self.char_idx);
         self.hp = self.max_hp;
         self.equipped_weapon = None;
@@ -793,7 +822,12 @@ impl State {
                                         let r2 = self.next_rand();
                                         let r3 = self.next_rand();
                                         if let Some(drop_itype) = assets.combat.roll_monster_drop(mtype as usize, &self.item_types, r1, r2, r3) {
-                                            self.world_items.push(WorldItem { owner: 0xff, flags_or_qty: 1, item_type: drop_itype, building_id: None, floor: 0, layer: ml, cell_x: mx, cell_y: my });
+                                            let dropped = WorldItem { owner: 0xff, flags_or_qty: 1, item_type: drop_itype, building_id: None, floor: 0, layer: ml, cell_x: mx, cell_y: my };
+                                            if let Some(free) = self.world_items.iter_mut().take(NUM_WORLD_ITEMS).find(|w| w.owner == 0xfe) {
+                                                *free = dropped;
+                                            } else {
+                                                self.world_items.push(dropped);
+                                            }
                                         }
                                     }
                                 }
@@ -1234,15 +1268,246 @@ impl State {
         self.panel = ActivePanel::Options { selected: 0 };
     }
 
-    fn activate_option(&mut self, sel: usize, assets: &Assets) {
+    fn slot_picker_labels(&self, assets: &Assets, game_dir: &GameDir) -> Vec<String> {
+        let empty = if assets.combat.empty_slot_label.is_empty() { "..." } else { assets.combat.empty_slot_label.as_str() };
+        (0..NUM_SAVE_SLOTS)
+            .map(|slot| {
+                let label = match self.save_store.slot_summary(game_dir, slot) {
+                    Some(info) => {
+                        let name = info.save_name.trim();
+                        if name.is_empty() {
+                            format!("Slot {}", slot + 1)
+                        } else {
+                            name.to_string()
+                        }
+                    }
+                    None => empty.to_string(),
+                };
+                format!("{}. {label}", slot + 1)
+            })
+            .collect()
+    }
+
+    fn open_save_slots(&mut self) {
+        let selected = self.last_save_slot.unwrap_or(0).min(NUM_SAVE_SLOTS - 1) as usize;
+        self.panel = ActivePanel::SaveSlotSelect { selected };
+    }
+
+    fn open_load_slots(&mut self, from_title: bool, game_dir: &GameDir) {
+        if !self.save_store.any_save_exists(game_dir) {
+            self.panel = ActivePanel::Message("No saved games found.".into());
+            self.panel_page = 0;
+            return;
+        }
+        let default_sel = self
+            .last_save_slot
+            .filter(|&s| self.save_store.slot_summary(game_dir, s).is_some())
+            .or_else(|| (0..NUM_SAVE_SLOTS).find(|&s| self.save_store.slot_summary(game_dir, s).is_some()))
+            .unwrap_or(0) as usize;
+        self.panel = ActivePanel::LoadSlotSelect { selected: default_sel, from_title };
+    }
+
+    fn begin_save_name_input(&mut self, slot: u8, game_dir: &GameDir) {
+        let initial = self.save_store.slot_summary(game_dir, slot).map(|s| s.save_name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| CHAR_NAMES[self.char_idx % CHAR_NAMES.len()].to_string());
+        let name: String = initial.chars().take(MAX_SAVE_NAME_LEN).collect();
+        self.panel = ActivePanel::SaveNameInput { slot, name };
+    }
+
+    fn to_gam_bytes(&self, save_name: &str) -> Vec<u8> {
+        let base = if self.base_gam_raw.len() == GAM_FILE_SIZE { self.base_gam_raw.clone() } else { vec![0u8; GAM_FILE_SIZE] };
+        let mut gs = GameState::parse(&base).unwrap_or_else(|_| GameState::parse(&vec![0u8; GAM_FILE_SIZE]).unwrap());
+        gs.save_name = save_name.chars().take(MAX_SAVE_NAME_LEN).collect();
+        gs.char_idx = self.char_idx.min(2);
+        gs.map_layer = self.player.layer.min(2);
+        gs.on_boat = self.on_boat;
+        gs.day_phase = self.day_phase;
+        gs.phase_ticks_left = self.phase_ticks_left;
+        gs.phase_clock_raw = self.phase_clock_raw;
+        gs.wimp_mode = self.wimp_mode;
+        gs.known_topics = self.known_topics.iter().map(|&t| t as u16).collect();
+        gs.item_types = self.item_types.clone();
+        gs.world_items = self.world_items.clone();
+        let mut templates = if self.raw_item_templates.len() == gs.item_templates.len() { self.raw_item_templates.clone() } else { gs.item_templates.clone() };
+        for (i, tmpl) in self.weapon_templates.iter().enumerate() {
+            if let Some(raw_t) = templates.get_mut(i) {
+                tmpl.write_into_raw(raw_t);
+            }
+        }
+        gs.item_templates = templates;
+        gs.npcs = self.npc_records.clone();
+
+        // Slot 0: player
+        {
+            let p = &mut gs.active_entities[0];
+            p.active_state = 1;
+            p.cell_x = self.player.cell_x as i16;
+            p.cell_y = self.player.cell_y as i16;
+            p.building_id = self.player.building_id;
+            p.floor = self.player.floor as u8;
+            p.monster_type = (29 + self.char_idx.min(2)) as i8;
+            p.sprite_mode = 3;
+            p.facing = self.facing;
+            p.hp = self.hp as i16;
+            p.layer = self.player.layer.min(2);
+            p.raw[0x59] = self.active_weapon_item_type();
+        }
+        // Slots 1..16: clear and record active live NPCs on current layer
+        for slot in gs.active_entities.iter_mut().skip(1) {
+            slot.active_state = 0;
+            slot.raw.fill(0);
+        }
+        let mut next_slot = 1usize;
+        for npc in &self.npcs {
+            if next_slot >= gs.active_entities.len() {
+                break;
+            }
+            if !npc.alive || npc.layer != self.player.layer {
+                continue;
+            }
+            let s = &mut gs.active_entities[next_slot];
+            s.active_state = 1;
+            s.cell_x = npc.cell_x as i16;
+            s.cell_y = npc.cell_y as i16;
+            s.building_id = npc.building_id;
+            s.floor = npc.floor as u8;
+            s.monster_type = npc.monster_type.map_or(-1, |m| m as i8);
+            s.sprite_mode = if npc.monster_type.is_some() { 4 } else { 1 };
+            s.npc_id = npc.npc_idx as u8;
+            s.attitude = if npc.hostile { 2 } else { 0 };
+            s.facing = npc.facing;
+            s.hp = npc.hp as i16;
+            s.layer = npc.layer;
+            next_slot += 1;
+        }
+
+        let mut bytes = gs.to_bytes();
+        self.story.write_to_gam(&mut bytes);
+        self.machinery.write_to_gam(&mut bytes);
+        bytes
+    }
+
+    fn save_to_slot(&mut self, slot: u8, save_name: &str) {
+        let name = if save_name.trim().is_empty() { CHAR_NAMES[self.char_idx % CHAR_NAMES.len()] } else { save_name.trim() };
+        let bytes = self.to_gam_bytes(name);
+        match self.save_store.write_slot(slot, &bytes) {
+            Ok(_) => {
+                self.base_gam_raw = bytes;
+                self.last_save_slot = Some(slot);
+                self.panel = ActivePanel::Message(format!("Saved slot {}: {name}.", slot + 1));
+                self.panel_page = 0;
+            }
+            Err(e) => {
+                self.panel = ActivePanel::Message(format!("Save failed: {e}"));
+                self.panel_page = 0;
+            }
+        }
+    }
+
+    fn apply_gam_active_entities(&mut self, gam: &GameState) {
+        for slot in gam.active_entities.iter().skip(1) {
+            if slot.active_state != 1 {
+                continue;
+            }
+            let npc_idx = slot.npc_id as usize;
+            if let Some(npc) = self.npcs.iter_mut().find(|n| n.npc_idx == npc_idx) {
+                npc.cell_x = slot.cell_x as i32;
+                npc.cell_y = slot.cell_y as i32;
+                npc.home_x = slot.cell_x as i32;
+                npc.home_y = slot.cell_y as i32;
+                npc.layer = slot.layer.min(2);
+                npc.building_id = slot.building_id;
+                npc.floor = slot.floor as usize;
+                npc.facing = slot.facing;
+                npc.pose_shape = 0;
+                if slot.hp > 0 {
+                    npc.hp = slot.hp as i32;
+                }
+                if slot.attitude == 2 {
+                    npc.hostile = true;
+                }
+            }
+        }
+    }
+
+    fn load_from_gam_bytes(&mut self, bytes: &[u8], assets: &Assets) -> Result<(), String> {
+        let gs = GameState::parse(bytes).map_err(|e| e.to_string())?;
+        self.base_gam_raw = bytes.to_vec();
+        self.char_idx = gs.char_idx.min(2);
+        self.char_select_cursor = self.char_idx;
+        self.max_hp = assets.dialogue.max_hp_for_char(self.char_idx);
+        self.hp = (gs.player().hp as i32).clamp(0, self.max_hp);
+        self.wimp_mode = gs.wimp_mode;
+        self.day_phase = gs.day_phase;
+        self.phase_ticks_left = gs.phase_ticks_left;
+        self.phase_clock_raw = gs.phase_clock_raw;
+        self.on_boat = gs.on_boat;
+        let p = gs.player();
+        self.player = PlayerPos { layer: gs.map_layer.min(2), cell_x: p.cell_x as i32, cell_y: p.cell_y as i32, building_id: p.building_id, floor: p.floor as usize };
+        self.facing = p.facing;
+        self.item_types = gs.item_types.clone();
+        self.world_items = gs.world_items.clone();
+        self.raw_item_templates = gs.item_templates.clone();
+        self.weapon_templates = gs.item_templates.iter().map(WeaponTemplate::from_raw).collect();
+        self.npc_records = gs.npcs.clone();
+        self.known_topics = gs.known_topics.iter().map(|&t| t as usize).collect();
+
+        let saved_wpn = p.raw[0x59];
+        let innate = default_weapon_for_char(self.char_idx);
+        self.equipped_weapon = if saved_wpn != innate && self.item_types.get(saved_wpn as usize).is_some_and(|d| d.carried_qty > 0) { Some(saved_wpn) } else { None };
+
+        self.story = StoryState::from_gam(bytes);
+        self.machinery.restore_originals(&mut self.maps);
+        self.machinery.load_from_gam(bytes);
+        for _ in 0..8 {
+            self.machinery.tick(&mut self.maps);
+        }
+
+        self.projectiles.clear();
+        self.explosions.clear();
+        self.player_attack_cooldown = 0;
+        self.player_burst_left = 0;
+        self.player_attack_anim = 0;
+        self.panel = ActivePanel::None;
+        self.panel_page = 0;
+        self.rebuild_npcs(assets);
+        self.apply_gam_active_entities(&gs);
+        self.rebuild_monsters(assets);
+        self.sync_cam_to_player();
+        if self.hp <= 0 {
+            self.trigger_player_death();
+        }
+        Ok(())
+    }
+
+    fn load_from_slot(&mut self, slot: u8, from_title: bool, assets: &Assets, game_dir: &GameDir) {
+        match self.save_store.read_slot(game_dir, slot) {
+            Ok((bytes, _)) => match self.load_from_gam_bytes(&bytes, assets) {
+                Ok(()) => {
+                    self.last_save_slot = Some(slot);
+                    if from_title {
+                        self.mode = Mode::World;
+                    }
+                }
+                Err(e) => {
+                    self.panel = ActivePanel::Message(format!("Load failed: {e}"));
+                    self.panel_page = 0;
+                }
+            },
+            Err(_) => {
+                self.panel = ActivePanel::Message("No saved game in that slot.".into());
+                self.panel_page = 0;
+            }
+        }
+    }
+
+    fn activate_option(&mut self, sel: usize, assets: &Assets, game_dir: &GameDir) {
         match sel {
             0 => {
                 let msg = assets.messages.format(16, None).unwrap_or_else(|| "Game paused.".into());
                 self.panel = ActivePanel::Message(msg);
             }
-            1 | 2 => {
-                self.panel = ActivePanel::Message("Save/Load not yet implemented.".into());
-            }
+            1 => self.open_save_slots(),
+            2 => self.open_load_slots(false, game_dir),
             3 => {
                 self.wimp_mode = !self.wimp_mode;
                 self.panel = ActivePanel::None;
@@ -1973,7 +2238,7 @@ fn render_full_view_hud(assets: &Assets, state: &State, rgb: &mut [u8]) {
     ui::draw_full_hud_bottle(rgb, &assets.tv_title, assets.vday[vday_idx].as_ref(), assets.vbot.as_ref(), &assets.vpal, &assets.dialogue, state.char_idx, state.hp);
 }
 
-fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
+fn render_active_panel(assets: &Assets, state: &State, game_dir: &GameDir, rgb: &mut [u8]) {
     let Some(vwin) = &assets.vwin else { return };
     let t = state.transparent_ui;
     match &state.panel {
@@ -2019,15 +2284,24 @@ fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
             let labels = state.options_labels(assets);
             ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
         }
+        ActivePanel::SaveSlotSelect { selected } | ActivePanel::LoadSlotSelect { selected, .. } => {
+            let prompt = assets.messages.format(196, None).unwrap_or_else(|| "Which game number?".into());
+            let labels = state.slot_picker_labels(assets, game_dir);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
+        }
+        ActivePanel::SaveNameInput { name, .. } => {
+            let prompt = if assets.combat.save_name_prompt.is_empty() { "Save Name: " } else { assets.combat.save_name_prompt.as_str() };
+            ui::draw_vwin_input_box(rgb, vwin, &assets.vpal, &assets.font, prompt, name, t);
+        }
         ActivePanel::PlayerDead { selected } => {
             let prompt = if assets.combat.death_prompt.is_empty() { "You are Dead." } else { assets.combat.death_prompt.as_str() };
-            let labels = vec!["Start New Game".to_string(), "New Character".to_string(), "Quit".to_string()];
+            let labels = vec!["Restore".to_string(), "New Character".to_string(), "Quit".to_string()];
             ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, prompt, &labels, *selected, t);
         }
     }
 }
 
-fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
+fn render_frame(assets: &Assets, state: &State, game_dir: &GameDir, rgb: &mut [u8]) {
     rgb.fill(0);
     match state.mode {
         Mode::Title => {
@@ -2044,6 +2318,9 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 elapsed,
                 rgb,
             );
+            if !matches!(state.panel, ActivePanel::None) {
+                render_active_panel(assets, state, game_dir, rgb);
+            }
         }
         Mode::CharSelect => {
             ui::render_char_select(rgb, assets.credits1.as_ref(), assets.intro.as_ref(), &assets.intropal, assets.intro_font.as_ref(), &assets.char_select_prompt, state.char_select_cursor);
@@ -2084,7 +2361,7 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 render_full_view_hud(assets, state, rgb);
             }
 
-            render_active_panel(assets, state, rgb);
+            render_active_panel(assets, state, game_dir, rgb);
             if let ActivePanel::Talk(ts) = &state.panel {
                 if matches!(ts.stage, TalkStage::Question | TalkStage::Message) {
                     let player_speaking = ts.stage == TalkStage::Question;
@@ -2118,7 +2395,53 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
     }
 }
 
-fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
+fn keycode_to_save_char(kc: Keycode, shifted: bool) -> Option<char> {
+    let c = match kc {
+        Keycode::A => 'a',
+        Keycode::B => 'b',
+        Keycode::C => 'c',
+        Keycode::D => 'd',
+        Keycode::E => 'e',
+        Keycode::F => 'f',
+        Keycode::G => 'g',
+        Keycode::H => 'h',
+        Keycode::I => 'i',
+        Keycode::J => 'j',
+        Keycode::K => 'k',
+        Keycode::L => 'l',
+        Keycode::M => 'm',
+        Keycode::N => 'n',
+        Keycode::O => 'o',
+        Keycode::P => 'p',
+        Keycode::Q => 'q',
+        Keycode::R => 'r',
+        Keycode::S => 's',
+        Keycode::T => 't',
+        Keycode::U => 'u',
+        Keycode::V => 'v',
+        Keycode::W => 'w',
+        Keycode::X => 'x',
+        Keycode::Y => 'y',
+        Keycode::Z => 'z',
+        Keycode::Num0 | Keycode::Kp0 => return Some('0'),
+        Keycode::Num1 | Keycode::Kp1 => return Some('1'),
+        Keycode::Num2 | Keycode::Kp2 => return Some('2'),
+        Keycode::Num3 | Keycode::Kp3 => return Some('3'),
+        Keycode::Num4 | Keycode::Kp4 => return Some('4'),
+        Keycode::Num5 | Keycode::Kp5 => return Some('5'),
+        Keycode::Num6 | Keycode::Kp6 => return Some('6'),
+        Keycode::Num7 | Keycode::Kp7 => return Some('7'),
+        Keycode::Num8 | Keycode::Kp8 => return Some('8'),
+        Keycode::Num9 | Keycode::Kp9 => return Some('9'),
+        Keycode::Space => return Some(' '),
+        Keycode::Minus | Keycode::KpMinus => return Some(if shifted { '_' } else { '-' }),
+        Keycode::Period | Keycode::KpPeriod => return Some('.'),
+        _ => return None,
+    };
+    Some(if shifted { c.to_ascii_uppercase() } else { c })
+}
+
+fn handle_panel_key(kc: Keycode, keymod: Mod, state: &mut State, assets: &Assets, game_dir: &GameDir) {
     let carried_len = state.carried_items(assets).len();
     let opts_len = state.options_labels(assets).len();
     let talk_main_len = state.talk_main_choices(assets).len();
@@ -2247,7 +2570,80 @@ fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
             }
             Keycode::Return | Keycode::Space => {
                 let sel = *selected;
-                state.activate_option(sel, assets);
+                state.activate_option(sel, assets, game_dir);
+            }
+            _ => {}
+        },
+        ActivePanel::SaveSlotSelect { selected } => match kc {
+            Keycode::Escape => state.panel = ActivePanel::None,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            Keycode::Down | Keycode::S => {
+                if *selected + 1 < NUM_SAVE_SLOTS as usize {
+                    *selected += 1;
+                }
+            }
+            Keycode::Num1 | Keycode::Kp1 => state.begin_save_name_input(0, game_dir),
+            Keycode::Num2 | Keycode::Kp2 => state.begin_save_name_input(1, game_dir),
+            Keycode::Num3 | Keycode::Kp3 => state.begin_save_name_input(2, game_dir),
+            Keycode::Return | Keycode::KpEnter | Keycode::Space => {
+                let slot = (*selected as u8).min(NUM_SAVE_SLOTS - 1);
+                state.begin_save_name_input(slot, game_dir);
+            }
+            _ => {}
+        },
+        ActivePanel::SaveNameInput { slot, name } => match kc {
+            Keycode::Escape => state.panel = ActivePanel::SaveSlotSelect { selected: *slot as usize },
+            Keycode::Backspace => {
+                name.pop();
+            }
+            Keycode::Return | Keycode::KpEnter => {
+                let s = *slot;
+                let n = name.clone();
+                state.save_to_slot(s, &n);
+            }
+            _ => {
+                let shifted = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                if name.len() < MAX_SAVE_NAME_LEN {
+                    if let Some(ch) = keycode_to_save_char(kc, shifted) {
+                        if ch != ' ' || !name.is_empty() {
+                            name.push(ch);
+                        }
+                    }
+                }
+            }
+        },
+        ActivePanel::LoadSlotSelect { selected, from_title } => match kc {
+            Keycode::Escape => state.panel = ActivePanel::None,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            Keycode::Down | Keycode::S => {
+                if *selected + 1 < NUM_SAVE_SLOTS as usize {
+                    *selected += 1;
+                }
+            }
+            Keycode::Num1 | Keycode::Kp1 => {
+                let ft = *from_title;
+                state.load_from_slot(0, ft, assets, game_dir);
+            }
+            Keycode::Num2 | Keycode::Kp2 => {
+                let ft = *from_title;
+                state.load_from_slot(1, ft, assets, game_dir);
+            }
+            Keycode::Num3 | Keycode::Kp3 => {
+                let ft = *from_title;
+                state.load_from_slot(2, ft, assets, game_dir);
+            }
+            Keycode::Return | Keycode::KpEnter | Keycode::Space => {
+                let slot = (*selected as u8).min(NUM_SAVE_SLOTS - 1);
+                let ft = *from_title;
+                state.load_from_slot(slot, ft, assets, game_dir);
             }
             _ => {}
         },
@@ -2264,7 +2660,13 @@ fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
                 }
             }
             Keycode::Return | Keycode::KpEnter | Keycode::Space => match *selected {
-                0 => state.reset_new_game(assets),
+                0 => {
+                    if state.save_store.any_save_exists(game_dir) {
+                        state.open_load_slots(false, game_dir);
+                    } else {
+                        state.reset_new_game(assets);
+                    }
+                }
                 1 => {
                     state.char_select_cursor = state.char_idx;
                     state.panel = ActivePanel::None;
@@ -2321,7 +2723,8 @@ fn run() -> Result<(), String> {
     }
 
     let game_dir = GameDir::discover(cli.game_dir.as_deref()).map_err(|e| e.to_string())?;
-    let assets = Assets::load(&game_dir, cli.save_slot).map_err(|e| format!("failed loading assets from {}: {e}", game_dir.root().display()))?;
+    let save_store = SaveStore::new(cli.save_dir.clone().unwrap_or_else(SaveStore::default_dir));
+    let assets = Assets::load(&game_dir, &save_store, cli.save_slot).map_err(|e| format!("failed loading assets from {}: {e}", game_dir.root().display()))?;
 
     let mut player = if let Some(gam) = &assets.gam {
         let p = gam.player();
@@ -2356,7 +2759,18 @@ fn run() -> Result<(), String> {
     let start_hp = cli.hp_override.unwrap_or_else(|| assets.gam.as_ref().map_or(max_hp, |g| (g.player().hp as i32).clamp(1, max_hp))).clamp(0, max_hp);
     let item_types = assets.gam.as_ref().map(|g| g.item_types.clone()).unwrap_or_default();
     let world_items = assets.gam.as_ref().map(|g| g.world_items.clone()).unwrap_or_default();
-    let weapon_templates: Vec<WeaponTemplate> = assets.gam.as_ref().map(|g| g.item_templates.iter().map(WeaponTemplate::from_raw).collect()).unwrap_or_default();
+    let raw_item_templates: Vec<ItemTemplateRaw> = assets.gam.as_ref().map(|g| g.item_templates.clone()).unwrap_or_default();
+    let weapon_templates: Vec<WeaponTemplate> = raw_item_templates.iter().map(WeaponTemplate::from_raw).collect();
+    let start_wimp = assets.gam.as_ref().is_some_and(|g| g.wimp_mode);
+    let start_phase_ticks = assets.gam.as_ref().map_or(PHASE_TICKS_PER_CYCLE, |g| g.phase_ticks_left);
+    let start_on_boat = assets.gam.as_ref().is_some_and(|g| g.on_boat);
+    let start_clock_raw = assets.gam.as_ref().map_or(0, |g| g.phase_clock_raw);
+    let start_gam_raw = assets.gam.as_ref().map(|g| g.raw.clone()).unwrap_or_else(|| vec![0u8; GAM_FILE_SIZE]);
+    let start_equipped = assets.gam.as_ref().and_then(|g| {
+        let wpn = g.player().raw[0x59];
+        let innate = default_weapon_for_char(start_char);
+        (wpn != innate && item_types.get(wpn as usize).is_some_and(|d| d.carried_qty > 0)).then_some(wpn)
+    });
     let npc_records: Vec<NpcRecord> = assets.gam.as_ref().map(|g| g.npcs.clone()).unwrap_or_default();
 
     let mut state = State {
@@ -2365,14 +2779,14 @@ fn run() -> Result<(), String> {
         facing: start_facing,
         hp: start_hp,
         max_hp,
-        wimp_mode: false,
+        wimp_mode: start_wimp,
         free_cam: cli.free_cam,
         cam_x: 0,
         cam_y: 0,
         char_idx: start_char,
         char_select_cursor: start_char,
         day_phase: start_phase,
-        phase_ticks_left: PHASE_TICKS_PER_CYCLE,
+        phase_ticks_left: start_phase_ticks,
         view: if cli.no_hud {
             ViewLayout::Bare
         } else if cli.full_view {
@@ -2388,6 +2802,7 @@ fn run() -> Result<(), String> {
         rng_state: 0x1990_0bad,
         item_types,
         world_items,
+        raw_item_templates,
         weapon_templates,
         npc_records,
         known_topics: assets.gam.as_ref().map(|g| g.known_topics.iter().map(|&v| v as usize).collect()).unwrap_or_default(),
@@ -2401,13 +2816,18 @@ fn run() -> Result<(), String> {
         player_attack_anim: 0,
         panel: ActivePanel::None,
         panel_page: 0,
-        equipped_weapon: None,
+        equipped_weapon: start_equipped,
         title_tick: 0,
         intro_started: Instant::now(),
         intro_ms_override: cli.intro_ms,
         debug_msg: String::new(),
         debug_until: Instant::now(),
         should_quit: false,
+        save_store,
+        base_gam_raw: start_gam_raw.clone(),
+        last_save_slot: (cli.save_slot < NUM_SAVE_SLOTS).then_some(cli.save_slot),
+        on_boat: start_on_boat,
+        phase_clock_raw: start_clock_raw,
         story: StoryState::default(),
         machinery: Machinery::default(),
         maps: assets.maps.clone(),
@@ -2415,20 +2835,27 @@ fn run() -> Result<(), String> {
         initial_topics: Vec::new(),
         initial_items: Vec::new(),
         initial_world_items: Vec::new(),
+        initial_raw_templates: Vec::new(),
+        initial_gam_raw: vec![0u8; GAM_FILE_SIZE],
         initial_weapon_templates: Vec::new(),
         initial_npc_records: Vec::new(),
         initial_machinery: Machinery::default(),
         initial_player: player,
         initial_facing: start_facing,
     };
-    if let Ok(gam) = game_dir.read_file("GAM.099") {
-        state.story = StoryState::from_gam(&gam);
-    }
+    let initial_gam_bytes = game_dir.read_file("GAM.099").ok();
+    state.initial_story = initial_gam_bytes.as_deref().map(StoryState::from_gam).unwrap_or_default();
+    state.story = if start_gam_raw.len() == GAM_FILE_SIZE { StoryState::from_gam(&start_gam_raw) } else { state.initial_story.clone() };
     state.machinery = Machinery::load(&game_dir, &state.maps).unwrap_or_default();
-    state.initial_story = state.story.clone();
+    if start_gam_raw.len() == GAM_FILE_SIZE && cli.save_slot != 99 {
+        state.machinery.load_from_gam(&start_gam_raw);
+        state.machinery.tick(&mut state.maps);
+    }
     state.initial_topics = state.known_topics.clone();
     state.initial_items = state.item_types.clone();
     state.initial_world_items = state.world_items.clone();
+    state.initial_raw_templates = state.raw_item_templates.clone();
+    state.initial_gam_raw = state.base_gam_raw.clone();
     state.initial_weapon_templates = state.weapon_templates.clone();
     state.initial_npc_records = state.npc_records.clone();
     state.initial_machinery = state.machinery.clone();
@@ -2437,6 +2864,8 @@ fn run() -> Result<(), String> {
         state.initial_topics = gam.known_topics.iter().map(|&v| v as usize).collect();
         state.initial_items = gam.item_types.clone();
         state.initial_world_items = gam.world_items.clone();
+        state.initial_raw_templates = gam.item_templates.clone();
+        state.initial_gam_raw = gam.raw.clone();
         state.initial_weapon_templates = gam.item_templates.iter().map(WeaponTemplate::from_raw).collect();
         state.initial_npc_records = gam.npcs.clone();
         let p = gam.player();
@@ -2494,6 +2923,9 @@ fn run() -> Result<(), String> {
             }
             StartupPanel::Use => state.open_use(&assets),
             StartupPanel::Options => state.open_options(),
+            StartupPanel::SaveSlots => state.open_save_slots(),
+            StartupPanel::LoadSlots => state.open_load_slots(state.mode == Mode::Title, &game_dir),
+            StartupPanel::SaveName => state.begin_save_name_input(0, &game_dir),
         }
     }
 
@@ -2503,7 +2935,7 @@ fn run() -> Result<(), String> {
         for _ in 0..8 {
             state.machinery.tick(&mut state.maps);
         }
-        render_frame(&assets, &state, &mut rgb);
+        render_frame(&assets, &state, &game_dir, &mut rgb);
         save_png_scaled(shot_path, &rgb, SCREEN_W, SCREEN_H, cli.scale)?;
         println!(
             "Wrote screenshot to {} ({}x{}) mode={} layer={} cell=({},{}) bld={:?} time={} hp={}/{} debug={}",
@@ -2545,25 +2977,43 @@ fn run() -> Result<(), String> {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => state.should_quit = true,
-                Event::KeyDown { keycode: Some(kc), repeat: false, .. } => match state.mode {
-                    Mode::Title => match kc {
-                        Keycode::Escape => state.should_quit = true,
-                        Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
-                            let elapsed = state.intro_started.elapsed().as_millis() as u32;
-                            if intro::on_menu(elapsed) {
-                                state.char_select_cursor = state.char_idx;
-                                state.mode = Mode::CharSelect;
+                Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => match state.mode {
+                    Mode::Title => {
+                        if !matches!(state.panel, ActivePanel::None) {
+                            if kc == Keycode::B && !matches!(state.panel, ActivePanel::SaveNameInput { .. }) {
+                                state.transparent_ui = !state.transparent_ui;
                             } else {
-                                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                handle_panel_key(kc, keymod, &mut state, &assets, &game_dir);
+                            }
+                        } else {
+                            match kc {
+                                Keycode::Escape => state.should_quit = true,
+                                Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
+                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                    if intro::on_menu(elapsed) {
+                                        state.char_select_cursor = state.char_idx;
+                                        state.mode = Mode::CharSelect;
+                                    } else {
+                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                    }
+                                }
+                                Keycode::Num2 | Keycode::Kp2 => {
+                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                    if intro::on_menu(elapsed) {
+                                        state.open_load_slots(true, &game_dir);
+                                    } else {
+                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                    }
+                                }
+                                _ => {
+                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                    if !intro::on_menu(elapsed) {
+                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                    }
+                                }
                             }
                         }
-                        _ => {
-                            let elapsed = state.intro_started.elapsed().as_millis() as u32;
-                            if !intro::on_menu(elapsed) {
-                                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
-                            }
-                        }
-                    },
+                    }
                     Mode::TvTitle => match kc {
                         Keycode::Escape => state.should_quit = true,
                         Keycode::Return | Keycode::Space => {
@@ -2597,14 +3047,15 @@ fn run() -> Result<(), String> {
                         _ => {}
                     },
                     Mode::World => {
-                        if kc == Keycode::H {
+                        let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
+                        if !typing_name && kc == Keycode::H {
                             // Works while a window is open too; the panel stays as it is.
                             state.view = state.view.toggled();
-                        } else if kc == Keycode::B {
+                        } else if !typing_name && kc == Keycode::B {
                             // Optional transparent text boxes; works while a window is open.
                             state.transparent_ui = !state.transparent_ui;
                         } else if !matches!(state.panel, ActivePanel::None) {
-                            handle_panel_key(kc, &mut state, &assets);
+                            handle_panel_key(kc, keymod, &mut state, &assets, &game_dir);
                         } else {
                             match kc {
                                 Keycode::Escape => state.should_quit = true,
@@ -2720,7 +3171,7 @@ fn run() -> Result<(), String> {
             last_title = Instant::now();
         }
 
-        render_frame(&assets, &state, &mut rgb);
+        render_frame(&assets, &state, &game_dir, &mut rgb);
         texture.update(None, &rgb, SCREEN_W * 3).map_err(|e| format!("texture update failed: {e}"))?;
         canvas.clear();
         canvas.copy(&texture, None, None).map_err(|e| format!("canvas copy failed: {e}"))?;

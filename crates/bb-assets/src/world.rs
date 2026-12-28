@@ -420,6 +420,28 @@ impl StoryState {
         s
     }
 
+    /// Writes `zone_active`, `has_key` (`DS:0x7798`), `sealed_entrance` (`DS:0x5f8e`),
+    /// and `entrance80_flag` (roster 112 status byte) back into a 14,655-byte `GAM` buffer.
+    pub fn write_to_gam(&self, gam: &mut [u8]) {
+        if gam.len() >= 13227 + 256 {
+            for z in 0..16 {
+                let off = 13227 + z * 16 + 14;
+                gam[off..off + 2].copy_from_slice(&self.zone_active[z].to_le_bytes());
+            }
+        }
+        if gam.len() >= 13213 {
+            let v: u16 = if self.has_key { 1 } else { 0 };
+            gam[13211..13213].copy_from_slice(&v.to_le_bytes());
+        }
+        if gam.len() >= 13221 {
+            gam[13219..13221].copy_from_slice(&self.sealed_entrance.to_le_bytes());
+        }
+        let roster112 = 6159 + 112 * 47 + 0x25;
+        if gam.len() > roster112 {
+            gam[roster112] = self.entrance80_flag;
+        }
+    }
+
     pub fn zone_is_active(&self, zone_id: u8) -> bool {
         self.zone_active.get(zone_id as usize).copied().unwrap_or(0) != 0
     }

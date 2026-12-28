@@ -47,7 +47,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] Character select uses the `CREDITS1.SHP` desert backdrop and draws the `BADB.EXE` prompt with the proportional `BADBLOOD.SET` font.
 - [x] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`). Implemented from `GAM.099` zone flags, dialogue events 5, 6, 7, and 10, key noun `0x33`, and the switch/patch tables. Zone 5 is activated by using the rope (noun `0x3a`) in Hut #46. `DS:0x2c79` is roster 112's status byte; killing that NPC changes it from `0xff` to `0xfe` and unlocks entrance 80. The key is carried by roster 88. Both need combat, which is not implemented.
 - [x] Real-time / action-RPG combat, melee/ranged projectiles (`VMIS.C00`), explosions (`VEXP.C00`), and enemy AI (0.1.0-alpha.14): Spacebar attack, runtime-loaded `GAME.EXE` Warrior/Wimp stats and `GAM.099` weapon templates, armor/deflection math, ammo/reloading & Oozee burst, hostile monster/NPC & faction AI, NPC death hooks (roster 88 key drop, roster 112 entrance 80 unlock), monster loot drops, and player death prompt
-- [ ] Save/load compatibility with original `GAM.00x` save slots
+- [x] Save/load compatibility with original `GAM.00x` save slots (0.1.0-alpha.15): 3 MS-DOS slots (`GAM.000`–`GAM.002`), runtime-loaded prompts (`MSG.C00[196]`, `GAME.EXE` `DS:0x33f5` / `DS:0x07e2`), Options Save/Load with 12-char save-name editing, Title menu Continue (`2`), Death screen Restore, and writable XDG save directory (`--save-dir` override) with read-only fallback to original DOS saves
 
 ## Phase 4 — Audio, Cutscenes & Beta Release
 

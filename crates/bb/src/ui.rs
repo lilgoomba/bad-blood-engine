@@ -642,6 +642,27 @@ pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, fo
     }
 }
 
+/// Draws a single-line `VWIN.C00` text-input box (e.g. `"Save Name: "` + editable text
+/// with a highlighted cursor), preserving exact user casing.
+pub fn draw_vwin_input_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, prompt: &str, value: &str, transparent: bool) {
+    let hint = "Enter: save  Esc: cancel";
+    let full_len = (prompt.chars().count() + value.chars().count() + 1).max(hint.chars().count());
+    let tw = (full_len + 2).clamp(26, 36);
+    let th = 4usize;
+    let ty = 19usize;
+    let tx = 1usize;
+
+    draw_vwin_box(rgb, vwin, pal, tx, ty, tw, th, transparent);
+    let colors = window_text_colors(pal, transparent);
+    let x0 = ((tx + 1) * 8) as i32;
+    let y0 = ((ty + 1) * 8) as i32;
+    let text = format!("{prompt}{value}");
+    font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, x0, y0, &text, colors.normal, None);
+    let cursor_x = x0 + (text.chars().count() as i32) * 8;
+    font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, cursor_x, y0, "_", colors.highlight, None);
+    font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, x0, y0 + 8, hint, colors.normal, None);
+}
+
 /// Draws the original's small speech bubble (white oval, black outline, scribble
 /// marks, tail toward the speaker) above a character at screen position `(sx, sy)`.
 pub fn draw_speech_bubble(rgb: &mut [u8], pal: &Palette, sx: i32, sy: i32, player: bool) {

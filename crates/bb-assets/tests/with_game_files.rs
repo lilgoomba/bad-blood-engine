@@ -334,3 +334,127 @@ fn combat_tables_and_death_hooks_match_game_exe() {
     assert_eq!(story.entrance80_flag, 0xfe);
     assert_eq!(gam.npcs[112].respawn_timer, -2);
 }
+
+#[test]
+fn save_load_round_trip_and_store_fallback() {
+    let Some(dir) = game_dir() else { return };
+
+    // Verify runtime-loaded save/load prompts from GAME.EXE and MSG.C00
+    let combat = bb_assets::combat::CombatTables::load(&dir).expect("combat tables");
+    assert_eq!(combat.save_name_prompt, "Save Name: ");
+    assert_eq!(combat.empty_slot_label, "...");
+    let msgs = bb_assets::msg::MessageTable::load(&dir).expect("messages");
+    assert_eq!(msgs.format(196, None).as_deref(), Some("Which game number?"));
+
+    // Start from real GAM.099 and mutate every live game field
+    let raw99 = dir.read_file("GAM.099").expect("GAM.099");
+    let mut gs = bb_assets::gam::GameState::parse(&raw99).expect("parse GAM.099");
+    let mut story = bb_assets::world::StoryState::from_gam(&raw99);
+    let maps = [WorldMap::load(&dir, 0).unwrap(), WorldMap::load(&dir, 1).unwrap(), WorldMap::load(&dir, 2).unwrap()];
+    let mut mach = bb_assets::machinery::Machinery::load(&dir, &maps).expect("machinery");
+
+    gs.save_name = "CraterRun".into();
+    gs.char_idx = 2; // Jakka
+    gs.map_layer = 1;
+    gs.day_phase = bb_assets::gam::DayPhase::Dusk;
+    gs.phase_ticks_left = 1777;
+    gs.wimp_mode = true;
+    gs.known_topics = vec![0x77, 0x05, 0x19];
+    gs.active_entities[0].cell_x = 321;
+    gs.active_entities[0].cell_y = 654;
+    gs.active_entities[0].building_id = Some(46);
+    gs.active_entities[0].floor = 1;
+    gs.active_entities[0].facing = Direction::East;
+    gs.active_entities[0].hp = 13;
+    gs.active_entities[0].layer = 1;
+    gs.active_entities[0].raw[0x59] = 4; // readied weapon
+    gs.item_types[4].carried_qty = 1;
+    gs.item_types[15].carried_qty = 7;
+
+    // Modify weapon template ammo via WeaponTemplate::write_into_raw
+    let mut tmpl = bb_assets::combat::WeaponTemplate::from_raw(&gs.item_templates[7]);
+    tmpl.loaded_ammo = 3;
+    tmpl.reserve_ammo = 9;
+    tmpl.write_into_raw(&mut gs.item_templates[7]);
+
+    // Trigger NPC deaths (roster 88 key drop + roster 112 entrance 80 unlock)
+    let dropped = bb_assets::combat::apply_npc_death(88, 321, 654, Some(46), 1, 1, 2, &mut gs.npcs, &mut gs.world_items, &mut story);
+    assert!(dropped > 0, "roster 88 should drop key");
+    bb_assets::combat::apply_npc_death(112, 500, 500, None, 0, 2, 2, &mut gs.npcs, &mut gs.world_items, &mut story);
+
+    // Apply story flags
+    story.apply_event(5);
+    story.apply_event(10);
+    story.has_key = true;
+
+    // Activate a machinery record
+    mach.apply_ds(0x370a, 1);
+
+    // Serialize into GAM bytes
+    let mut saved = gs.to_bytes();
+    story.write_to_gam(&mut saved);
+    mach.write_to_gam(&mut saved);
+    assert_eq!(saved.len(), bb_assets::gam::GAM_FILE_SIZE);
+
+    // Write to a temporary user SaveStore and verify user-dir override vs game-dir fallback
+    let tmp_dir = std::env::temp_dir().join(format!("bb-save-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let store = bb_assets::gam::SaveStore::new(tmp_dir.clone());
+
+    // Before writing, slot 0 falls back to original DOS GAM.000 in game_dir
+    let fallback0 = store.slot_summary(&dir, 0).expect("fallback to DOS GAM.000");
+    assert!(!fallback0.from_user_dir);
+    assert_eq!(fallback0.save_name, "Start");
+
+    // Write slot 1 to user save dir; slot 1 now comes from user dir, slot 0 still falls back
+    store.write_slot(1, &saved).expect("write slot 1");
+    let sum1 = store.slot_summary(&dir, 1).expect("user slot 1");
+    assert!(sum1.from_user_dir);
+    assert_eq!(sum1.save_name, "CraterRun");
+    assert_eq!(sum1.char_idx, 2);
+    assert_eq!(sum1.day_phase, bb_assets::gam::DayPhase::Dusk);
+    assert_eq!(sum1.hp, 13);
+
+    // Reload slot 1 bytes and verify every single mutated field
+    let (reloaded_bytes, from_user) = store.read_slot(&dir, 1).expect("read slot 1");
+    assert!(from_user);
+    let gs2 = bb_assets::gam::GameState::parse(&reloaded_bytes).expect("parse reloaded");
+    assert_eq!(gs2.save_name, "CraterRun");
+    assert_eq!(gs2.char_idx, 2);
+    assert_eq!(gs2.map_layer, 1);
+    assert_eq!(gs2.day_phase, bb_assets::gam::DayPhase::Dusk);
+    assert_eq!(gs2.phase_ticks_left, 1777);
+    assert!(gs2.wimp_mode);
+    assert_eq!(gs2.known_topics, vec![0x77, 0x05, 0x19]);
+    assert_eq!((gs2.player().cell_x, gs2.player().cell_y), (321, 654));
+    assert_eq!(gs2.player().building_id, Some(46));
+    assert_eq!(gs2.player().floor, 1);
+    assert_eq!(gs2.player().facing, Direction::East);
+    assert_eq!(gs2.player().hp, 13);
+    assert_eq!(gs2.player().raw[0x59], 4);
+    assert_eq!(gs2.item_types[4].carried_qty, 1);
+    assert_eq!(gs2.item_types[15].carried_qty, 7);
+
+    let tmpl2 = bb_assets::combat::WeaponTemplate::from_raw(&gs2.item_templates[7]);
+    assert_eq!(tmpl2.loaded_ammo, 3);
+    assert_eq!(tmpl2.reserve_ammo, 9);
+
+    assert_eq!(gs2.npcs[88].respawn_timer, -2);
+    assert_eq!(gs2.npcs[112].respawn_timer, -2);
+    assert!(gs2.world_items.iter().any(|w| w.is_on_ground() && w.item_type == 22 && w.cell_x == 321 && w.cell_y == 654));
+
+    let story2 = bb_assets::world::StoryState::from_gam(&reloaded_bytes);
+    assert!(story2.zone_is_active(2));
+    assert_eq!(story2.sealed_entrance, 0xffff);
+    assert!(story2.has_key);
+    assert_eq!(story2.entrance80_flag, 0xfe);
+
+    // Reload machinery from saved bytes and verify patch record persisted
+    let mut mach2 = bb_assets::machinery::Machinery::load(&dir, &maps).expect("machinery2");
+    mach2.load_from_gam(&reloaded_bytes);
+    let mut reserialized = vec![0u8; bb_assets::gam::GAM_FILE_SIZE];
+    mach2.write_to_gam(&mut reserialized);
+    assert_eq!(&reserialized[13483..13517], &reloaded_bytes[13483..13517]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
