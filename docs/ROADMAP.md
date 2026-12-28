@@ -44,7 +44,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] Debug text overlays (layer name, coordinates, `BLOCKED`) behind a toggle (`F3` / `--debug`) that is off by default. Options does not toggle debug.
 - [x] Message boxes page long text with a red `more...` prompt. Talk shows the player's quoted question and a speech bubble before the NPC reply.
 - [x] Character select uses the `CREDITS1.SHP` desert backdrop and draws the `BADB.EXE` prompt with the proportional `BADBLOOD.SET` font.
-- [x] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`). Implemented from `GAM.099` zone flags, dialogue events 5, 6, 7, and 10, key noun `0x33`, and the switch/patch tables. Still open: what activates zone 5, and what sets `DS:0x2c79` to `0xfe` for entrance 80.
+- [x] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`). Implemented from `GAM.099` zone flags, dialogue events 5, 6, 7, and 10, key noun `0x33`, and the switch/patch tables. Zone 5 is activated by using the rope (noun `0x3a`) in Hut #46. `DS:0x2c79` is roster 112's status byte; killing that NPC changes it from `0xff` to `0xfe` and unlocks entrance 80. The key is carried by roster 88. Both need combat, which is not implemented.
 - [ ] Real-time / action-RPG combat, melee/ranged projectiles (`VMIS.C00`), explosions (`VEXP.C00`), and enemy AI
 - [ ] Save/load compatibility with original `GAM.00x` save slots
 

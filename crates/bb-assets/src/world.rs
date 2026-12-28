@@ -403,6 +403,20 @@ impl StoryState {
                 s.zone_active[z] = i16::from_le_bytes([gam[off], gam[off + 1]]);
             }
         }
+        // DS:0x7798, saved at GAM+13211. Nonzero once the key (noun 0x33) has been picked up.
+        if gam.len() >= 13213 {
+            s.has_key = u16::from_le_bytes([gam[13211], gam[13212]]) != 0;
+        }
+        // DS:0x5f8e, saved at GAM+13219. Entrance that stays locked until event 10.
+        if gam.len() >= 13221 {
+            s.sealed_entrance = u16::from_le_bytes([gam[13219], gam[13220]]);
+        }
+        // DS:0x2c79 is roster 112's status byte (+0x25). Roster table starts at GAM+6159,
+        // 47 bytes each. Death sets 0xff to 0xfe, which unlocks entrance 80.
+        let roster112 = 6159 + 112 * 47 + 0x25;
+        if gam.len() > roster112 {
+            s.entrance80_flag = gam[roster112];
+        }
         s
     }
 

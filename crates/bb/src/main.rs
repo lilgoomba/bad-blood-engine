@@ -435,14 +435,6 @@ struct LiveMonster {
     anim_tick: usize,
 }
 
-fn mission_event(npc_id: usize) -> Option<u16> {
-    match npc_id {
-        30 | 31 => Some(5),
-        41 => Some(7),
-        _ => None,
-    }
-}
-
 struct State {
     mode: Mode,
     player: PlayerPos,
@@ -484,9 +476,29 @@ struct State {
     story: StoryState,
     machinery: Machinery,
     maps: [WorldMap; 3],
+    initial_story: StoryState,
+    initial_topics: Vec<usize>,
+    initial_items: Vec<ItemTypeDef>,
+    initial_world_items: Vec<WorldItem>,
+    initial_machinery: Machinery,
+    initial_player: PlayerPos,
+    initial_facing: Direction,
 }
 
 impl State {
+    fn reset_new_game(&mut self, assets: &Assets) {
+        self.story = self.initial_story.clone();
+        self.maps = assets.maps.clone();
+        self.known_topics = self.initial_topics.clone();
+        self.item_types = self.initial_items.clone();
+        self.world_items = self.initial_world_items.clone();
+        self.machinery = self.initial_machinery.clone();
+        self.player = self.initial_player;
+        self.facing = self.initial_facing;
+        self.panel = ActivePanel::None;
+        self.sync_cam_to_player();
+    }
+
     fn next_rand(&mut self) -> u32 {
         self.rng_state = self.rng_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         self.rng_state >> 16
@@ -610,16 +622,27 @@ impl State {
                 let Some((_, topic_opt)) = topics.get(ts.selected) else { return };
                 let reply = match topic_opt {
                     None => {
-                        if let Some(ev) = mission_event(ts.npc_id) {
-                            self.story.apply_event(ev);
+                        let chosen = assets.dialogue.npcs.get(ts.npc_id).map(|n| n.mission_by_char[self.char_idx.min(2)]);
+                        if let Some((_, unlock, event)) = chosen {
+                            if let Some(ev) = event {
+                                self.story.apply_event(ev);
+                            }
+                            if let Some(u) = unlock {
+                                self.unlock_topic(u as usize);
+                            }
                         }
-                        assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.mission_msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default()
+                        chosen.and_then(|(msg, _, _)| msg).and_then(|id| assets.messages.format(id as usize, Some(player_name))).unwrap_or_default()
                     }
                     Some(tid) => {
                         let rule = assets.dialogue.npcs.get(ts.npc_id).and_then(|n| n.topics.iter().find(|r| r.topic_idx as usize == *tid)).cloned();
                         if let Some(r) = rule {
+                            if let Some(ev) = r.event_id {
+                                self.story.apply_event(ev);
+                            }
+                            if r.forget_topic {
+                                self.known_topics.retain(|&t| t != *tid);
+                            }
                             if let Some(u) = r.unlock_topic {
-                                self.story.apply_event(u);
                                 self.unlock_topic(u as usize);
                             }
                             assets.messages.format(r.msg_id as usize, Some(player_name)).unwrap_or_default()
@@ -747,7 +770,13 @@ impl State {
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             _ => {
-                // Utility/quest item: display MSG.C00[use_msg_id]; special effects deferred
+                // Rope (noun 0x3a) used inside zone 5 activates that underground portal.
+                if def.noun_idx == 0x3a {
+                    let p = self.player;
+                    if p.layer == 1 && p.building_id == Some(46) && p.floor == 0 && (59..66).contains(&p.cell_x) && (35..41).contains(&p.cell_y) {
+                        self.story.zone_active[5] = -1;
+                    }
+                }
                 let text = if msg.is_empty() { "Not yet implemented.".into() } else { msg };
                 self.panel = ActivePanel::Message(text);
             }
@@ -1032,8 +1061,10 @@ impl State {
             }
         }
         if matches!(outcome, StepOutcome::Moved | StepOutcome::EnteredBuilding(_) | StepOutcome::ExitedBuilding | StepOutcome::ChangedFloor(_) | StepOutcome::UnlockedWithKey(_)) {
-            if let Some(msg) = self.machinery.try_activate(&self.maps, self.player.layer, self.player.cell_x, self.player.cell_y, self.player.building_id) {
-                self.panel = ActivePanel::Message(msg);
+            if self.facing == Direction::North {
+                if let Some(msg) = self.machinery.try_activate(&self.maps, self.player.layer, self.player.cell_x, self.player.cell_y, self.player.building_id) {
+                    self.panel = ActivePanel::Message(msg);
+                }
             }
             self.check_zone0();
         }
@@ -1682,16 +1713,41 @@ fn run() -> Result<(), String> {
         story: StoryState::default(),
         machinery: Machinery::default(),
         maps: assets.maps.clone(),
+        initial_story: StoryState::default(),
+        initial_topics: Vec::new(),
+        initial_items: Vec::new(),
+        initial_world_items: Vec::new(),
+        initial_machinery: Machinery::default(),
+        initial_player: player,
+        initial_facing: start_facing,
     };
     if let Ok(gam) = game_dir.read_file("GAM.099") {
         state.story = StoryState::from_gam(&gam);
     }
     state.machinery = Machinery::load(&game_dir, &state.maps).unwrap_or_default();
+    state.initial_story = state.story.clone();
+    state.initial_topics = state.known_topics.clone();
+    state.initial_items = state.item_types.clone();
+    state.initial_world_items = state.world_items.clone();
+    state.initial_machinery = state.machinery.clone();
+    // Character select always starts a new game from GAM.099, even if --save loaded a slot.
+    if let Ok(gam) = bb_assets::gam::GameState::load_initial(&game_dir) {
+        state.initial_topics = gam.known_topics.iter().map(|&v| v as usize).collect();
+        state.initial_items = gam.item_types.clone();
+        state.initial_world_items = gam.world_items.clone();
+        let p = gam.player();
+        state.initial_player = PlayerPos { layer: gam.map_layer, cell_x: p.cell_x as i32, cell_y: p.cell_y as i32, building_id: p.building_id, floor: p.floor as usize };
+        state.initial_facing = p.facing;
+    }
     state.sync_cam_to_player();
 
     state.rebuild_npcs(&assets);
     if cli.time_override.is_none() {
         state.apply_saved_active_entities(&assets);
+    }
+    if game_dir.read_file("GAM.099").is_err() {
+        state.initial_player = state.player;
+        state.initial_facing = state.facing;
     }
     state.rebuild_monsters(&assets);
 
@@ -1828,6 +1884,7 @@ fn run() -> Result<(), String> {
                             state.char_idx = vpc_idx;
                             state.max_hp = assets.dialogue.max_hp_for_char(vpc_idx);
                             state.hp = state.max_hp;
+                            state.reset_new_game(&assets);
                             state.mode = Mode::World;
                         }
                         _ => {}

@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.10 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.11 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -38,8 +38,8 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
 - Dropping items. There is no drop key.
 - Save and load. The Options entries show "Save/Load not yet implemented."
 - Joystick. The Options entry shows "Joystick not yet implemented."
-- Zone 5 (Hut #46 to the underground) still starts inactive; the condition that activates it was not identified.
-- Entrance 80 stays locked until byte `DS:0x2c79` becomes `0xfe`; the event that sets that byte was not identified.
+- Zone 5 (Hut #46 to the underground) is activated by using the rope (noun `0x3a`) inside that hut, but the rope is not otherwise special-cased.
+- Entrance 80 stays locked until `DS:0x2c79` is `0xfe`. That byte is roster entry 112's status (`+0x25`), which the death handler changes from `0xff` to `0xfe`. Combat is not implemented, so this cannot happen in normal play yet. The key (noun `0x33`) is carried by roster entry 88 and is only on the ground after that NPC dies, so key-locked doors are likewise unreachable without combat.
 
 ## Building and running
 
@@ -69,7 +69,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.10-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.11-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -94,7 +94,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.10-x86_64.AppImage` is in `~/games
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.10 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.11 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

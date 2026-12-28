@@ -129,8 +129,14 @@ pub struct NpcTopicRule {
     pub topic_idx: u16,
     /// Unified message ID into `MessageTable` (`MSG.C00` / `MSG.001`).
     pub msg_id: u16,
-    /// Optional topic index unlocked when asking about this topic (`None` if `0xffff`).
+    /// Topic learned when this response is given (`DS:0x557f`, `None` if `0xffff`).
     pub unlock_topic: Option<u16>,
+    /// Story event queued as `0x8000 | id` (`DS:0x5813`, `None` if `0xffff`).
+    pub event_id: Option<u16>,
+    /// Bit 15 of the topic word: asking this topic removes it from the known-topic list.
+    pub forget_topic: bool,
+    /// Next rule index in this NPC's list (`DS:0x56c9`). `-1` ends the list.
+    pub next_index: i16,
 }
 
 /// Per-NPC dialogue entry loaded at runtime from `GAME.EXE` (`npc_id = 0..77`).
@@ -142,8 +148,15 @@ pub struct NpcDialogue {
     pub mission_msg: Option<u16>,
     /// Unified message ID for "Start chitchat" / greeting (`DS:0x4d4f`).
     pub chitchat_msg: Option<u16>,
-    /// Topic-specific responses (`DS:0x4deb` -> `0x52eb`/`0x5435`/`0x5813`).
+    /// Topic-specific responses, followed through `DS:0x56c9`.
     pub topics: Vec<NpcTopicRule>,
+    /// Topic learned from "Latest news" (`DS:0x4f85`).
+    pub mission_unlock: Option<u16>,
+    /// Story event from "Latest news" (`DS:0x5049`).
+    pub mission_event: Option<u16>,
+    /// Latest-news message, unlocked topic, and event for characters 0, 1, and 2.
+    /// When `DS:0x4fe7[index] != -1`, the index is advanced by the character (`DS:0xaace`).
+    pub mission_by_char: [(Option<u16>, Option<u16>, Option<u16>); 3],
 }
 
 /// Runtime dialogue, noun, and VBOT lookup tables extracted from the user's `GAME.EXE` and `BADB.EXE`.
@@ -183,8 +196,12 @@ impl DialogueDb {
         const NPC_SLICE_TBL: usize = 0x4deb;
         const TOPIC_TBL: usize = 0x52eb;
         const MSG_TBL: usize = 0x5435;
-        const SENTINEL_TBL: usize = 0x56c9;
-        const UNLOCK_TBL: usize = 0x5813;
+        const UNLOCK_TBL: usize = 0x557f;
+        const NEXT_TBL: usize = 0x56c9;
+        const EVENT_TBL: usize = 0x5813;
+        const MISSION_UNLOCK_TBL: usize = 0x4f85;
+        const MISSION_EVENT_TBL: usize = 0x5049;
+        const MISSION_SHIFT_TBL: usize = 0x4fe7;
         const VBOT_PTRS: usize = 0x334a;
 
         if exe.len() < DGROUP_OFF + 0x6200 {
@@ -215,23 +232,51 @@ impl DialogueDb {
             let start = read_i16(dg, NPC_SLICE_TBL + id * 2);
             let mut topics = Vec::new();
             if start >= 0 {
-                for idx in (start as usize..).take(32) {
-                    if TOPIC_TBL + idx * 2 + 2 > dg.len() || UNLOCK_TBL + idx * 2 + 2 > dg.len() {
+                let mut idx = start as usize;
+                for _ in 0..40 {
+                    if TOPIC_TBL + idx * 2 + 2 > dg.len() || EVENT_TBL + idx * 2 + 2 > dg.len() {
                         break;
                     }
                     let topic_raw = read_u16(dg, TOPIC_TBL + idx * 2);
                     let msg_raw = read_i16(dg, MSG_TBL + idx * 2);
                     let unlock_raw = read_i16(dg, UNLOCK_TBL + idx * 2);
-                    let sentinel = read_i16(dg, SENTINEL_TBL + idx * 2);
+                    let next = read_i16(dg, NEXT_TBL + idx * 2);
+                    let event_raw = read_i16(dg, EVENT_TBL + idx * 2);
                     if msg_raw >= 0 {
-                        topics.push(NpcTopicRule { topic_idx: topic_raw & 0x7fff, msg_id: msg_raw as u16, unlock_topic: (unlock_raw >= 0).then_some(unlock_raw as u16) });
+                        topics.push(NpcTopicRule {
+                            topic_idx: topic_raw & 0x7fff,
+                            msg_id: msg_raw as u16,
+                            unlock_topic: (unlock_raw >= 0).then_some(unlock_raw as u16),
+                            event_id: (event_raw >= 0).then_some(event_raw as u16),
+                            forget_topic: topic_raw & 0x8000 != 0,
+                            next_index: next,
+                        });
                     }
-                    if sentinel == -1 {
+                    if next < 0 {
                         break;
                     }
+                    idx = next as usize;
                 }
             }
-            npcs.push(NpcDialogue { name_noun_idx, mission_msg: (m >= 0).then_some(m as u16), chitchat_msg: (c >= 0).then_some(c as u16), topics });
+            let mut mission_unlock = None;
+            let mut mission_event = None;
+            let mut mission_by_char = [(None, None, None); 3];
+            let mut mission_msg = (m >= 0).then_some(m as u16);
+            if m_idx >= 0 {
+                let base = m_idx as usize;
+                let shifted = read_i16(dg, MISSION_SHIFT_TBL + base * 2) != -1;
+                for c in 0..3 {
+                    let mi = if shifted { base + c } else { base };
+                    let mm = read_i16(dg, MISSION_MSG_TBL + mi * 2);
+                    let mu = read_i16(dg, MISSION_UNLOCK_TBL + mi * 2);
+                    let me = read_i16(dg, MISSION_EVENT_TBL + mi * 2);
+                    mission_by_char[c] = ((mm >= 0).then_some(mm as u16), (mu >= 0).then_some(mu as u16), (me >= 0).then_some(me as u16));
+                }
+                mission_msg = mission_by_char[0].0;
+                mission_unlock = mission_by_char[0].1;
+                mission_event = mission_by_char[0].2;
+            }
+            npcs.push(NpcDialogue { name_noun_idx, mission_msg, chitchat_msg: (c >= 0).then_some(c as u16), topics, mission_unlock, mission_event, mission_by_char });
         }
 
         // Exact per-character VBOT.C00 HP->empty_rows lookup tables (DS:0x334a).

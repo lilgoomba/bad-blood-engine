@@ -98,7 +98,7 @@ Three independent map layers (`C00` Overworld, `C01` Crater/Settlement, `C02` Un
   - `C00` outdoors `[76..82, 619..622)` ↔ `C01` outdoors `(125, 233)` / `[119..131, 235..240)` → `(77, 623)`
   - `C00` Hut #27 `[925..928, 872..876)` ↔ `C02` outdoors `(983, 942)` / `[979..982, 940..944)` → `(929, 877)`
   - `C01` Hut #46 `[59..66, 35..41)` ↔ `C02` outdoors `(692, 675)` / `[689..692, 673..676)` → `(59, 37)`
-  - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. The engine now loads these active flags from `GAM.099`. Zones 2 and 3 are activated by story events 5 and 7. Zone 0 is activated by event 6; entering zone 0 then activates zone 4. Zone 5 activation is still unidentified. Debug keys `1`/`2`/`3` still jump between layers.
+  - *Note*: In the original DOS game, zones 2, 3, 4, and 5 start inactive (`active = 0`) until unlocked by story/NPC events, while zones 14 and 15 are always active. The engine now loads these active flags from `GAM.099`. Zones 2 and 3 are activated by story events 5 and 7. Zone 0 is activated by event 6; entering zone 0 then activates zone 4. Zone 5 is activated by using the rope (noun `0x3a`) while standing in Hut #46 on layer `C01` (`GAME.EXE` `0x2dad`, which sets `DS:0x3460` to `0xffff`). Debug keys `1`/`2`/`3` still jump between layers.
 
 ## 6a. Full `GAM.000..002` & `GAM.099` Layout (14,655 bytes)
 
@@ -143,7 +143,7 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - **`GAME.EXE` `DGROUP` dialogue & noun tables** (file offset `0x13f70`, read at runtime from the user's `GAME.EXE`):
   - `DS:0x59ed` (197 far pointers): action verbs, monster names, item nouns (`32..67`, singular/plural separated by `/`), and conversation topic labels (`70..196`).
   - `DS:0x612a` (9 far pointers): Talk menu option labels.
-  - Per-NPC tables indexed by `npc_id` (`0..77`): `DS:0x4c17` (mission/news message IDs), `DS:0x4d4f` (chitchat/greeting message IDs), `DS:0x4deb` (start index into parallel topic `DS:0x52eb`, response message ID `DS:0x5435`, unlock/flag `DS:0x5813`, and sentinel `-1` at `DS:0x56c9`).
+  - Per-NPC tables indexed by `npc_id` (`0..77`): `DS:0x4c17` (mission/news message IDs), `DS:0x4d4f` (chitchat/greeting message IDs), `DS:0x4deb` (start index into parallel topic `DS:0x52eb`, response message ID `DS:0x5435`, learned topic `DS:0x557f`, next-link `DS:0x56c9`, and story event `DS:0x5813`).
 - **`GEN.000`**: Monster encounter/spawn table (see Section 6b). **`THG.DAT`**: Unreferenced release artifact.
 - **`INTRO.CON`**, **`ALL.CON`**: Plaintext asset manifest / cutscene sequencing scripts.
 - **Executables**: `BADBLOOD.EXE` (Microsoft C launcher), `BADB.EXE` (Borland Turbo C title/intro/credits), `GAME.EXE` (Borland Turbo C main game).
@@ -158,5 +158,12 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
   - `0x612a`: 9 Talk/UI menu labels
   - `0x4aa5`: 78 NPC display-name noun indices
   - `0x4c17` / `0x4d4f`: 78 NPC mission/chitchat table indices, resolved via `0x4f23` (`MISSION_MSG_TBL`) and `0x512b` (`CHITCHAT_MSG_TBL`) to unified `MSG.C00`+`MSG.001` message IDs
-  - `0x4deb` / `0x52eb` / `0x5435` / `0x56c9` / `0x5813`: per-NPC topic rule slices (topic noun index, reply message ID, sentinel, story event id queued as `0x8000 | id`)
+  - `0x4deb` / `0x52eb` / `0x5435` / `0x557f` / `0x56c9` / `0x5813`: per-NPC topic rule lists (topic noun index, bit 15 = forget this topic; reply message ID; topic learned from the reply; next rule index, `-1` ends the list; story event id queued as `0x8000 | id`). Latest news uses `0x4f23` message, `0x4f85` learned topic, and `0x5049` event, with a per-character shift from `0x4fe7`.
 - `GAM.00x` stores the player's currently known conversation topics at byte offset `5345` (up to 50 `u16` entries, masked with `0x7fff`, terminated by `0x0000` or `0xffff`), and each 17-byte `item_types` record stores `use_msg_id` at `+13..15`.
+
+
+## Story flags
+
+- `DS:0x2c79` is byte `+0x25` of NPC roster entry 112 (roster base `DS:0x17c4`, 47 bytes each). It is not a world-item owner byte: world items start at `DS:0x7dfb`. The death handler at `0x747e` writes `0xfe` to `[roster * 47 + 0x17e9]` when that status is `0xff`. Entrance 80 checks this byte for `0xfe` (`0xa6a2`).
+- `DS:0x7798` is set when an item whose noun is `0x33` is picked up (`0x3cfa`). In `GAM.099`, item type 22 is owned by roster entry 88.
+- Event `11` (`0x4b0d`) sets `DS:0x2ca8`, roster 113's status byte, not `DS:0x2c79`.

@@ -268,3 +268,29 @@ fn story_gates_portals_and_locked_doors() {
     let outcome = bb_assets::world::try_step_story(&mut pos, Direction::North, &maps, &buildings, Some(&story));
     assert!(matches!(outcome, StepOutcome::UnlockedWithKey(_)), "key opens locked door, got {outcome:?}");
 }
+
+#[test]
+fn dialogue_tables_unlock_topics_and_queue_events() {
+    let Some(dir) = game_dir() else { return };
+    let db = bb_assets::msg::DialogueDb::load(&dir).unwrap();
+    // NPC 33 entry 103: topic "the Next Fire" (0x9a), unlocks "the Sub Way" (0x9b), event 6.
+    let guard = &db.npcs[33];
+    let rule = guard.topics.iter().find(|r| r.topic_idx == 0x9a).expect("NPC 33 topic");
+    assert_eq!(rule.unlock_topic, Some(0x9b));
+    assert_eq!(rule.event_id, Some(6));
+    assert!(rule.forget_topic);
+
+    // Latest news for NPC 0 teaches "the Oracle" (118) and queues event 0.
+    assert_eq!(db.npcs[0].mission_unlock, Some(118));
+    assert_eq!(db.npcs[0].mission_event, Some(0));
+    // NPC 30 and 31 latest news queue event 5; NPC 41 queues event 7.
+    assert_eq!(db.npcs[30].mission_event, Some(5));
+    assert_eq!(db.npcs[31].mission_event, Some(5));
+    assert_eq!(db.npcs[41].mission_event, Some(7));
+
+    let gam = dir.read_file("GAM.099").unwrap();
+    let story = bb_assets::world::StoryState::from_gam(&gam);
+    assert_eq!(story.entrance80_flag, 0xff);
+    assert_eq!(story.sealed_entrance, 68);
+    assert!(!story.has_key);
+}
