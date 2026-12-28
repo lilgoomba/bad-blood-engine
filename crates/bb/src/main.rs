@@ -93,6 +93,7 @@ struct Cli {
     startup_panel: Option<StartupPanel>,
     no_hud: bool,
     full_view: bool,
+    transparent_ui: bool,
     debug_overlay: bool,
     free_cam: bool,
     walk_script: Option<String>,
@@ -118,6 +119,7 @@ impl Default for Cli {
             startup_panel: None,
             no_hud: false,
             full_view: false,
+            transparent_ui: false,
             debug_overlay: false,
             free_cam: false,
             walk_script: None,
@@ -226,6 +228,7 @@ fn parse_cli() -> Result<Cli, String> {
             }
             "--no-hud" => cli.no_hud = true,
             "--full-view" => cli.full_view = true,
+            "--transparent-ui" | "--transparent-box" => cli.transparent_ui = true,
             "--debug" => cli.debug_overlay = true,
             "--free-cam" => cli.free_cam = true,
             "--walk" => {
@@ -270,6 +273,7 @@ fn print_help() {
     println!("  --pos X,Y                    Override starting world pixel coordinate (0..8191)");
     println!("  --building ID|none           Override starting building/hut interior");
     println!("  --full-view                  Start in the optional frameless full-view + HUD mode");
+    println!("  --transparent-ui             Start with optional dark transparent text boxes (toggle with B)");
     println!("  --no-hud                     Start in the debug full-screen map view without TV bezel or HUD");
     println!("  --debug                      Enable debug overlay (off by default)");
     println!("  --free-cam                   Start in debug free-camera mode (no collision)");
@@ -293,6 +297,7 @@ fn print_help() {
     println!("  1 / 2 / 3      Jump to Overworld / Crater / Underground");
     println!("  C              Cycle character sprite (Vartak / Jak / Dekker)");
     println!("  H              Toggle classic Populux TV frame vs frameless full-view + HUD");
+    println!("  B              Toggle optional dark transparent text boxes (off by default)");
     println!("  F1             Return to Character Select / Title");
     println!("  ESC            Close panel / Quit");
 }
@@ -454,6 +459,8 @@ struct State {
     day_phase: DayPhase,
     phase_ticks_left: u32,
     view: ViewLayout,
+    /// Optional QoL: dark semi-transparent text boxes with light text (B).
+    transparent_ui: bool,
     show_debug: bool,
     step_frame: usize,
     player_moving_ticks: u8,
@@ -1352,48 +1359,49 @@ fn render_full_view_hud(assets: &Assets, state: &State, rgb: &mut [u8]) {
 
 fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
     let Some(vwin) = &assets.vwin else { return };
+    let t = state.transparent_ui;
     match &state.panel {
         ActivePanel::None => {}
         ActivePanel::Message(msg) => {
-            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, msg, state.panel_page);
+            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, msg, state.panel_page, t);
         }
         ActivePanel::Inventory => {
             let lines = state.inventory_lines(assets);
-            ui::draw_vwin_inventory(rgb, vwin, &assets.vpal, &assets.font, &lines, state.panel_page);
+            ui::draw_vwin_inventory(rgb, vwin, &assets.vpal, &assets.font, &lines, state.panel_page, t);
         }
         ActivePanel::Talk(ts) => match ts.stage {
             TalkStage::MainMenu => {
                 let prompt = assets.messages.format_subs(3, Some(&ts.npc_name), None, None).unwrap_or_else(|| format!("What do you say to {}?", ts.npc_name));
                 let choices = state.talk_main_choices(assets);
-                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected);
+                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected, t);
             }
             TalkStage::TopicMenu => {
                 let prompt = assets.messages.format(4, None).unwrap_or_else(|| "What do you want to talk about?".into());
                 let choices: Vec<String> = state.talk_topic_choices(assets).into_iter().map(|(l, _)| l).collect();
-                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected);
+                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected, t);
             }
             TalkStage::Question => {
                 let q = ts.question.as_deref().unwrap_or("");
-                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, q, 0);
+                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, q, 0, t);
             }
             TalkStage::Message => {
-                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &ts.message, ts.page);
+                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &ts.message, ts.page, t);
             }
         },
         ActivePanel::Examine { selected } => {
             let prompt = assets.messages.format(5, None).unwrap_or_else(|| "What do you want to examine?".into());
             let labels: Vec<String> = state.carried_items(assets).into_iter().map(|(_, _, n)| n).collect();
-            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
         }
         ActivePanel::Use { selected } => {
             let prompt = assets.messages.format(14, None).unwrap_or_else(|| "What would you like to use?".into());
             let labels: Vec<String> = state.carried_items(assets).into_iter().map(|(_, _, n)| n).collect();
-            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
         }
         ActivePanel::Options { selected } => {
             let prompt = assets.messages.format(15, None).unwrap_or_else(|| "Which game option?".into());
             let labels = state.options_labels(assets);
-            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected);
+            ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
         }
     }
 }
@@ -1726,6 +1734,7 @@ fn run() -> Result<(), String> {
         } else {
             ViewLayout::Classic
         },
+        transparent_ui: cli.transparent_ui,
         show_debug: cli.debug_overlay,
         step_frame: 0,
         player_moving_ticks: 0,
@@ -1928,6 +1937,9 @@ fn run() -> Result<(), String> {
                         if kc == Keycode::H {
                             // Works while a window is open too; the panel stays as it is.
                             state.view = state.view.toggled();
+                        } else if kc == Keycode::B {
+                            // Optional transparent text boxes; works while a window is open.
+                            state.transparent_ui = !state.transparent_ui;
                         } else if !matches!(state.panel, ActivePanel::None) {
                             handle_panel_key(kc, &mut state, &assets);
                         } else {

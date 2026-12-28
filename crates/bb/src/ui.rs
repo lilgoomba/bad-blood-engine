@@ -161,33 +161,99 @@ fn bottle_row_spans(frame: &[u8]) -> Vec<(i32, i32, i32)> {
 /// outline, then the `VBOT.C00` liquid meter on top.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_full_hud_bottle(rgb: &mut [u8], frame: &ShapeTable, vday: Option<&ShapeTable>, vbot: Option<&ShapeTable>, pal: &Palette, dialogue: &DialogueDb, char_idx: usize, hp: i32) {
-    // Shift from the classic bottle position into the bottom-right corner.
-    const DX: i32 = 2;
-    const DY: i32 = 12;
     let mut base = vec![0u8; SCREEN_W * SCREEN_H * 3];
     let _ = frame.blit_rgb(0, pal, &mut base, SCREEN_W, SCREEN_H, 0, 0);
     let spans = bottle_row_spans(&base);
     if let Some(vday) = vday {
         let _ = vday.blit_rgb(0, pal, &mut base, SCREEN_W, SCREEN_H, 0, 0);
     }
-    for (y, left, right) in spans {
-        let dy = y + DY;
-        if dy < 0 || dy >= SCREEN_H as i32 {
-            continue;
-        }
-        for x in left..=right {
-            let dx = x + DX;
-            if dx < 0 || dx >= SCREEN_W as i32 {
+    if let Some(vbot) = vbot {
+        draw_vbot_meter_at(&mut base, vbot, pal, dialogue, char_idx, hp, 0, 0);
+    }
+    let Some((crop, mask, cw, ch)) = crop_bottle(&base, &spans) else { return };
+    let (small, small_mask, sw, sh) = downscale_half(&crop, &mask, cw, ch);
+    let (dx0, dy0) = corner_bottle_origin(sw, sh);
+    for y in 0..sh {
+        for x in 0..sw {
+            if !small_mask[y * sw + x] {
                 continue;
             }
-            let src = ((y as usize) * SCREEN_W + x as usize) * 3;
+            let dx = dx0 + x as i32;
+            let dy = dy0 + y as i32;
+            if dx < 0 || dy < 0 || dx >= SCREEN_W as i32 || dy >= SCREEN_H as i32 {
+                continue;
+            }
+            let src = (y * sw + x) * 3;
             let dst = ((dy as usize) * SCREEN_W + dx as usize) * 3;
-            rgb[dst..dst + 3].copy_from_slice(&base[src..src + 3]);
+            rgb[dst..dst + 3].copy_from_slice(&small[src..src + 3]);
         }
     }
-    if let Some(vbot) = vbot {
-        draw_vbot_meter_at(rgb, vbot, pal, dialogue, char_idx, hp, DX, DY);
+}
+
+/// Margin between the scaled frameless-HUD bottle and the right/bottom screen edges.
+pub const FULL_HUD_BOTTLE_MARGIN: i32 = 4;
+
+/// Top-left screen position of a scaled bottle of the given size tucked into
+/// the bottom-right corner with a small margin.
+pub fn corner_bottle_origin(w: usize, h: usize) -> (i32, i32) {
+    (SCREEN_W as i32 - FULL_HUD_BOTTLE_MARGIN - w as i32, SCREEN_H as i32 - FULL_HUD_BOTTLE_MARGIN - h as i32)
+}
+
+/// Cuts the bottle artwork (and its mask) out of a full-screen composite.
+/// Returns the cropped pixels, the mask, and the crop width and height.
+fn crop_bottle(base: &[u8], spans: &[(i32, i32, i32)]) -> Option<(Vec<u8>, Vec<bool>, usize, usize)> {
+    let top = spans.iter().map(|s| s.0).min()?;
+    let bottom = spans.iter().map(|s| s.0).max()?;
+    let left = spans.iter().map(|s| s.1).min()?;
+    let right = spans.iter().map(|s| s.2).max()?;
+    let (w, h) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
+    let mut crop = vec![0u8; w * h * 3];
+    let mut mask = vec![false; w * h];
+    for &(y, l, r) in spans {
+        for x in l..=r {
+            let (cx, cy) = ((x - left) as usize, (y - top) as usize);
+            let src = ((y as usize) * SCREEN_W + x as usize) * 3;
+            crop[(cy * w + cx) * 3..(cy * w + cx) * 3 + 3].copy_from_slice(&base[src..src + 3]);
+            mask[cy * w + cx] = true;
+        }
     }
+    Some((crop, mask, w, h))
+}
+
+fn is_bottle_highlight(c: [u8; 3]) -> bool {
+    c[0] >= 200 && c[1] >= 200 && c[2] >= 200
+}
+
+fn is_bottle_liquid(c: [u8; 3]) -> bool {
+    c[1] > c[0] + 30 && c[1] > c[2] + 30
+}
+
+/// Halves a masked bottle image. Each output pixel covers a 2x2 block: it is
+/// opaque when at least two of the four source pixels belong to the bottle, and
+/// its color prefers the white glass highlight, then the green liquid, so both
+/// stay visible at half size; otherwise it takes the first bottle pixel.
+pub fn downscale_half(img: &[u8], mask: &[bool], w: usize, h: usize) -> (Vec<u8>, Vec<bool>, usize, usize) {
+    let (ow, oh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![0u8; ow * oh * 3];
+    let mut out_mask = vec![false; ow * oh];
+    for oy in 0..oh {
+        for ox in 0..ow {
+            let mut px = Vec::new();
+            for (sx, sy) in [(2 * ox, 2 * oy), (2 * ox + 1, 2 * oy), (2 * ox, 2 * oy + 1), (2 * ox + 1, 2 * oy + 1)] {
+                if sx < w && sy < h && mask[sy * w + sx] {
+                    let o = (sy * w + sx) * 3;
+                    px.push([img[o], img[o + 1], img[o + 2]]);
+                }
+            }
+            if px.len() < 2 {
+                continue;
+            }
+            let color = px.iter().find(|c| is_bottle_highlight(**c)).or_else(|| px.iter().find(|c| is_bottle_liquid(**c))).unwrap_or(&px[0]);
+            out_mask[oy * ow + ox] = true;
+            out[(oy * ow + ox) * 3..(oy * ow + ox) * 3 + 3].copy_from_slice(color);
+        }
+    }
+    (out, out_mask, ow, oh)
 }
 
 /// Draws the compact status plate of the frameless full-view HUD in the
@@ -344,7 +410,7 @@ fn blit_intro_glyph(rgb: &mut [u8], font: &IntroFont, ch: u8, x: i32, y: i32, co
 
 /// Draws an authentic `VWIN.C00` riveted scrap-metal window at 8x8 tile coordinates
 /// `(tx, ty)` of size `(tw, th)` tiles (matching `GAME.EXE`'s window blitter).
-pub fn draw_vwin_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, tx: usize, ty: usize, tw: usize, th: usize) {
+pub fn draw_vwin_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, tx: usize, ty: usize, tw: usize, th: usize, transparent: bool) {
     if tw < 2 || th < 2 {
         return;
     }
@@ -389,8 +455,53 @@ pub fn draw_vwin_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, tx: usize,
                 FILL_TILES[h % FILL_TILES.len()]
             };
 
-            blit_vwin_tile(rgb, vwin, pal, tile_idx, (tx + col) * 8, (ty + row) * 8);
+            let interior = row > 0 && row + 1 < th && col > 0 && col + 1 < tw;
+            if transparent && interior {
+                darken_tile(rgb, (tx + col) * 8, (ty + row) * 8);
+            } else {
+                blit_vwin_tile(rgb, vwin, pal, tile_idx, (tx + col) * 8, (ty + row) * 8);
+            }
         }
+    }
+}
+
+/// Share of the live game world kept under a transparent text box (percent).
+/// The rest is black, i.e. the box is about 62% black.
+pub const TRANSPARENT_BOX_KEEP_PERCENT: u16 = 38;
+
+/// Darkens one 8x8 interior tile of a transparent text box by alpha-blending
+/// black over whatever the game world drew there.
+fn darken_tile(rgb: &mut [u8], px: usize, py: usize) {
+    for y in 0..8 {
+        let dy = py + y;
+        if dy >= SCREEN_H {
+            break;
+        }
+        for x in 0..8 {
+            let dx = px + x;
+            if dx >= SCREEN_W {
+                break;
+            }
+            let off = (dy * SCREEN_W + dx) * 3;
+            for c in 0..3 {
+                rgb[off + c] = (rgb[off + c] as u16 * TRANSPARENT_BOX_KEEP_PERCENT / 100) as u8;
+            }
+        }
+    }
+}
+
+/// Text colors for a window: black (and the original red highlight) on the
+/// opaque stone fill, or light colors on the optional dark transparent fill.
+struct WindowTextColors {
+    normal: [u8; 3],
+    highlight: [u8; 3],
+}
+
+fn window_text_colors(pal: &Palette, transparent: bool) -> WindowTextColors {
+    if transparent {
+        WindowTextColors { normal: [255, 232, 160], highlight: [255, 96, 96] }
+    } else {
+        WindowTextColors { normal: pal.rgb[0], highlight: pal.rgb[54] }
     }
 }
 
@@ -507,7 +618,7 @@ pub fn page_count(text: &str) -> usize {
 
 /// Draws one page of a bottom-left `VWIN.C00` message window in black `FON.C00` text.
 /// Long text pages instead of being clipped; a red `more...` marks a following page.
-pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, text: &str, page: usize) {
+pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, text: &str, page: usize, transparent: bool) {
     let pages = message_page_ranges(text);
     let (shown_owned, more) = pages[page.min(pages.len() - 1)].clone();
     let shown = &shown_owned[..];
@@ -517,9 +628,10 @@ pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, fo
     let th = (rows + 2).clamp(4, 8);
     let ty = 25usize.saturating_sub(th);
 
-    draw_vwin_box(rgb, vwin, pal, 1, ty, tw, th);
-    let black = pal.rgb[0];
-    let red = pal.rgb[54];
+    draw_vwin_box(rgb, vwin, pal, 1, ty, tw, th, transparent);
+    let colors = window_text_colors(pal, transparent);
+    let black = colors.normal;
+    let red = colors.highlight;
     for (i, line) in shown.iter().enumerate() {
         font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 16, ((ty + 1 + i) * 8) as i32, line, black, None);
     }
@@ -578,7 +690,7 @@ pub fn draw_speech_bubble(rgb: &mut [u8], pal: &Palette, sx: i32, sy: i32, playe
 
 /// Draws the authentic bottom-left `VWIN.C00` Inventory window (`x = 0..264, y = 136..`)
 /// matching `GAME.EXE`'s "Here is your arsenal... / You are also carrying..." layout.
-pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, lines: &[String], page: usize) {
+pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, lines: &[String], page: usize, transparent: bool) {
     let start = page.saturating_mul(6).min(lines.len().saturating_sub(1));
     let lines = &lines[start..];
     let visible = lines.len().min(6);
@@ -586,8 +698,8 @@ pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font
     let th = (visible + 2).clamp(3, 8);
     let ty = 17usize; // y = 136
 
-    draw_vwin_box(rgb, vwin, pal, 0, ty, tw, th);
-    let black = pal.rgb[0];
+    draw_vwin_box(rgb, vwin, pal, 0, ty, tw, th, transparent);
+    let black = window_text_colors(pal, transparent).normal;
     for (i, line) in lines.iter().take(visible).enumerate() {
         font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 8, ((ty + 1 + i) * 8) as i32, line, black, None);
     }
@@ -597,16 +709,17 @@ pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font
 /// - Prompt box on the bottom-left (`x = 8..`, `y = 136..`) in black text.
 /// - Choice menu box on the bottom-right (`y = 136..`) with black text and
 ///   **red** (`VPAL[54]`) highlighted selection.
-pub fn draw_vwin_prompt_and_menu(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, prompt: &str, items: &[String], selected: usize) {
-    let black = pal.rgb[0];
-    let red = pal.rgb[54];
+pub fn draw_vwin_prompt_and_menu(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, prompt: &str, items: &[String], selected: usize, transparent: bool) {
+    let colors = window_text_colors(pal, transparent);
+    let black = colors.normal;
+    let red = colors.highlight;
 
     // 1. Left prompt box
     let p_lines = wrap_text(prompt, 19);
     let p_vis = p_lines.len().clamp(1, 4);
     let p_tw = 21usize;
     let p_th = (p_vis + 2).clamp(3, 6);
-    draw_vwin_box(rgb, vwin, pal, 1, 17, p_tw, p_th);
+    draw_vwin_box(rgb, vwin, pal, 1, 17, p_tw, p_th, transparent);
     for (i, line) in p_lines.iter().take(p_vis).enumerate() {
         font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 16, ((18 + i) * 8) as i32, line, black, None);
     }
@@ -622,7 +735,7 @@ pub fn draw_vwin_prompt_and_menu(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette
     let m_th = (shown + 2).clamp(3, 8);
     let m_ty = if 17 + m_th > 25 { 25 - m_th } else { 17 };
 
-    draw_vwin_box(rgb, vwin, pal, m_tx, m_ty, m_tw, m_th);
+    draw_vwin_box(rgb, vwin, pal, m_tx, m_ty, m_tw, m_th, transparent);
     for i in 0..shown {
         let idx = scroll + i;
         let fg = if idx == selected { red } else { black };
@@ -701,5 +814,65 @@ mod tests {
         assert_eq!(view_origin(8180, 200, 8192, true), 8192 - 200);
         // Classic keeps the original centered (possibly negative) origin.
         assert_eq!(view_origin(20, 198, 8192, false), 20 - 99);
+    }
+
+    #[test]
+    fn half_scale_keeps_highlight_and_liquid_and_silhouette() {
+        // 4x4 bottle: left column outside the mask, white highlight, green liquid.
+        let w = 4;
+        let h = 4;
+        let mut img = vec![0u8; w * h * 3];
+        let mut mask = vec![false; w * h];
+        for y in 0..h {
+            for x in 1..w {
+                mask[y * w + x] = true;
+                let c = if x == 1 {
+                    [255, 255, 255]
+                } else if y >= 2 {
+                    [0, 170, 0]
+                } else {
+                    [0, 60, 0]
+                };
+                img[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
+            }
+        }
+        let (out, out_mask, ow, oh) = downscale_half(&img, &mask, w, h);
+        assert_eq!((ow, oh), (2, 2));
+        // Output column 0 covers source x 0 (outside) and x 1 (highlight): two of
+        // four pixels are masked, so it is opaque and keeps the highlight.
+        assert!(out_mask.iter().all(|&m| m));
+        // A block with a single masked pixel is dropped, keeping the silhouette tight.
+        let mut lone = vec![false; w * h];
+        lone[0] = true;
+        let (_, lone_mask, _, _) = downscale_half(&img, &lone, w, h);
+        assert!(!lone_mask[0]);
+        let px = |i: usize| [out[i * 3], out[i * 3 + 1], out[i * 3 + 2]];
+        assert_eq!(px(0), [255, 255, 255]);
+        assert_eq!(px(2), [255, 255, 255]);
+        // Right column, lower block: green liquid wins over the dark glass.
+        assert_eq!(px(3), [0, 170, 0]);
+        // Odd sizes round up.
+        let (_, _, ow, oh) = downscale_half(&[0; 3 * 3 * 3], &[true; 9], 3, 3);
+        assert_eq!((ow, oh), (2, 2));
+    }
+
+    #[test]
+    fn scaled_bottle_is_tucked_into_the_bottom_right_corner() {
+        let (x, y) = corner_bottle_origin(25, 72);
+        assert_eq!(SCREEN_W as i32 - (x + 25), FULL_HUD_BOTTLE_MARGIN);
+        assert_eq!(SCREEN_H as i32 - (y + 72), FULL_HUD_BOTTLE_MARGIN);
+        assert!((3..=4).contains(&FULL_HUD_BOTTLE_MARGIN));
+    }
+
+    #[test]
+    fn transparent_boxes_use_light_text_and_keep_opaque_colors() {
+        let pal = Palette { rgb: [[0; 3]; 256] };
+        let opaque = window_text_colors(&pal, false);
+        assert_eq!(opaque.normal, pal.rgb[0]);
+        assert_eq!(opaque.highlight, pal.rgb[54]);
+        let clear = window_text_colors(&pal, true);
+        assert_eq!(clear.normal, [255, 232, 160]);
+        assert_ne!(clear.highlight, clear.normal);
+        assert_eq!(TRANSPARENT_BOX_KEEP_PERCENT, 38);
     }
 }

@@ -6,6 +6,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 
 - **Populux TV game viewport**: Keep the current slightly larger game viewport inside the Populux TV frame (`198×118` at `(16, 16)` in logical 320×200 coordinates) rather than shrinking it to match the smaller original DOS viewport.
 - **Optional frameless "full-view + HUD" mode** (0.1.0-alpha.12): `H` (or `--full-view`) removes the Populux TV frame and expands the playable viewport from `198×118` to the whole `320×200` logical screen. A compact HUD overlays the original `VBOT.C00` health bottle (with its bottle artwork from `VBBB.C00`) in the bottom-right corner and a small `FON.C00` status plate (character, time of day, and readied weapon) in the top-left corner. In this mode the camera is kept inside the map so no black bands appear past the map edge. The classic TV frame remains the default.
+- **Smaller corner bottle and optional transparent text boxes** (0.1.0-alpha.13): in the frameless full-view + HUD mode the health bottle is scaled to half size and tucked into the bottom-right corner with a 4-pixel margin. `B` (or `--transparent-ui`) optionally makes the `VWIN.C00` text boxes transparent: the riveted border stays, the fill becomes about 62% black over the game view, and the text switches to light colors. Transparent boxes are off by default, and the classic frame and its bottle are unchanged.
 
 ## Packaging Policy
 
@@ -54,4 +55,5 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
 - [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
 - [x] Optional quality-of-life: frameless "full-view + HUD" mode removing the Populux TV frame (`H` / `--full-view`), added in 0.1.0-alpha.12
+- [x] Optional quality-of-life: half-size corner health bottle in full-view mode, and optional transparent text boxes (`B` / `--transparent-ui`), added in 0.1.0-alpha.13
 - [ ] Optional quality-of-life improvements: key remapping, controller support, optional automap

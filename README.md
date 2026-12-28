@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.12 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.13 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -24,7 +24,8 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
   - Plays the `BADB.EXE` attract sequence: Origin logo (`CREDITS.SHP`), farm and sunset (`TITLE0.SHP`), Bad Blood logo (`CREDITS1.SHP`), desert credits (`TITLE1.SHP` overlays plus `CREDITS.SHP` text), then the Begin/Continue menu. Palettes are `TITLEPAL.VGA` and `INTROPAL.VGA`, converted from the VGA DAC the way `BADB.EXE` loads them. The invented "PRESS ENTER TO BEGIN" overlay is gone. Any key during the attract jumps to the menu; `1`, `Enter`, or `Space` on the menu opens character select. `--intro-ms N` freezes the sequence at N milliseconds for screenshots.
   - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. This classic framed view is the default.
-  - Optional frameless full-view + HUD mode (`H`, or start with `--full-view`): removes the Populux TV frame so the map fills the whole 320×200 screen, with a compact HUD overlay showing the original health bottle in the bottom-right corner and the character, time of day, and readied weapon in the top-left corner. `H` switches back to the classic frame, including while a window is open. The Options menu is unchanged. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
+  - Optional frameless full-view + HUD mode (`H`, or start with `--full-view`): removes the Populux TV frame so the map fills the whole 320×200 screen, with a compact HUD overlay showing the original health bottle in the bottom-right corner and the character, time of day, and readied weapon in the top-left corner. `H` switches back to the classic frame, including while a window is open. In this mode the bottle is drawn at half size (about 25×72 logical pixels) and tucked into the bottom-right corner, 4 pixels from the right and bottom edges; the classic frame keeps its original full-size bottle. The Options menu is unchanged. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
+  - Optional transparent text boxes (`B`, or start with `--transparent-ui`): the `VWIN.C00` windows (Talk, Inventory, Examine, Use, Options, and message popups) keep their riveted border, but the stone fill becomes a dark semi-transparent layer (about 62% black) over the live game view, with light `FON.C00` text and a brighter red selection and `more...` prompt. Off by default, so the original opaque windows are unchanged.
   - Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels drawn with `VWIN.C00`
   - NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE`. After a topic is chosen, the player's quoted question is shown with a speech bubble, then the NPC reply. Long message boxes page with a red `more...` prompt instead of clipping.
   - Story-gated layer portals use the `GAM.099` zone active flags. Latest-news dialogue with NPCs 30 and 31 queues event 5 and opens the crater portal (zone 2). Topic dialogue with NPC 33 queues event 6 and activates zone 0 in Hut #27; stepping on that zone opens the Hut #27 underground portal. Topic dialogue with NPC 42 and latest-news dialogue with NPC 41 queue event 7 and open the return portal from the crater. Topic dialogue with NPC 50 queues event 10 and clears the special lock on entrance 68.
@@ -70,7 +71,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.12-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.13-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -90,12 +91,13 @@ For example, if `bad-blood-engine-0.1.0-alpha.12-x86_64.AppImage` is in `~/games
 | `1` / `2` / `3` | On the Begin/Continue menu, `1` begins a new game and opens character select. In the world, jump to Overworld / Crater / Underground. On character select, choose a character. |
 | `C` | Cycle the player character sprite |
 | `H` | Toggle between the classic Populux TV frame (default) and the optional frameless full-view + HUD mode. Also works while a window is open. |
+| `B` | Toggle the optional transparent text box background (off by default; `--transparent-ui` or `--transparent-box` starts with it on). Works in both view modes, including while a window is open. |
 | `F1` | Return to character select |
 | `Esc` | Close the active panel. From character select, return to the title. From the title or the world with no panel open, quit. |
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.12 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.13 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License
