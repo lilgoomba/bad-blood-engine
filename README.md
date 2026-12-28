@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.6 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.7 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -22,12 +22,20 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
-  - Plays the animated title sequence (`TITLE0.SHP` / `TITLE1.SHP`), Populux TV title screen (`VBBB.C00`), and character selection flow (Vartak, Jak, Dekker)
-  - Clean Populux TV gameplay view (debug overlays off by default; toggle with `F3`, Options, or `--debug`) with the live `VBOT.C00` bottle HP meter and interactive Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels
-  - Working NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE` (latest news, chitchat, per-NPC topics, and newly unlocked topics)
-  - Exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs, wilderness monsters, ground items (pick up / drop / examine / use), directional player facing, and the day/night cycle (`VDAY.C00..03`)
+  - Plays the animated title sequence (`TITLE0.SHP` / `TITLE1.SHP`), Populux TV title screen (`VBBB.C00`), and character selection flow (Dekker, Jakka, Varigg)
+  - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
+  - Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels drawn with `VWIN.C00`
+  - NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE`. After a topic is chosen, the player's quoted question is shown with a speech bubble, then the NPC reply. Long message boxes page with a red `more...` prompt instead of clipping.
+  - Exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs, wilderness monsters, ground items, directional player facing, and the day/night cycle (`VDAY.C00..03`)
   - Headless `--screenshot <file.png>` rendering for automated verification
-- **`bbview`** (scrollable 640×400 world map viewer)
+
+### Not implemented yet
+
+- Combat. Using a weapon records it as the readied weapon and shows its use message, but nothing in the world changes because combat, projectiles, and enemy AI are not implemented.
+- Dropping items. There is no drop key.
+- Save and load. The Options entries show "Save/Load not yet implemented."
+- Joystick. The Options entry shows "Joystick not yet implemented."
+- Story-gated portals, locked doors, and switches.
 
 ## Building and running
 
@@ -57,31 +65,32 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.5-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.7-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
 | Key | Action |
 | --- | --- |
-| `Enter` / `Space` | Advance Title → Populux TV → Character Select → World; confirm menu/topic selection |
-| `Arrows` / `WASD` | Move player / navigate character select & menus (hold `Shift` for fast free-pan) |
-| `T` | **Talk** to nearby NPC (Latest News, Chitchat, per-NPC topics, unlocked topics) |
-| `I` | **Inventory** (view carried items & quantities, `Enter` to use, `D` to drop) |
-| `E` | **Examine** nearby NPCs, monsters, and ground items (press `Enter` to inspect/pick up) |
-| `U` | **Use** a carried item (food/meds restore HP on the `VBOT.C00` bottle meter) |
-| `O` | **Options** (toggle debug overlay, cycle day/night, switch character, return to character select) |
+| `Enter` / `Space` | Advance Title → Populux TV → Character Select. In a panel, confirm the selection or advance to the next page of a message. |
+| `Arrows` / `WASD` | Move the player. In menus, Up/Down (or W/S) change the selection. On character select, Left/Right (or A/D) change the highlighted character. Hold `Shift` to move faster, or to pan faster in free-camera mode. |
+| `T` | Talk to a nearby NPC |
+| `I` | Inventory: list carried items. `Enter`/`Space` shows the next page if the list is longer than the window, otherwise closes it. `I` or `Esc` closes it. There is no drop command. |
+| `E` | Examine a carried item. If nothing is carried, shows that message. |
+| `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is recorded as the readied weapon and shows its use message; combat is not implemented, so this has no further effect. Other items show their use message. |
+| `O` | Options: Pause game, save game, load game, Wimp Mode / Warrior Mode, use joystick, Quit. Save, load, and joystick are not implemented. |
 | `G` | Pick up a nearby ground item |
-| `F3` | Toggle debug overlay (layer name, coordinates, `BLOCKED`) — **off by default** |
+| `F3` | Toggle the debug overlay (layer name, coordinates, collision notices). Off by default. |
 | `N` | Cycle day/night phase (Dawn / Day / Dusk / Night) |
-| `F` | Toggle debug free-pan camera vs. collision movement |
-| `1` / `2` / `3` | Switch map layer (Overworld / Crater / Underground) or pick character on Character Select |
-| `C` | Cycle player character sprite (Vartak / Jak / Dekker) |
-| `Tab` | Toggle Populux TV frame overlay |
-| `Esc` | Close active panel, or quit from the world view |
+| `F` | Toggle debug free-camera mode (no collision) |
+| `1` / `2` / `3` | In the world, jump to Overworld / Crater / Underground. On character select, choose a character. |
+| `C` | Cycle the player character sprite |
+| `H` | Toggle the Populux TV frame |
+| `F1` | Return to character select |
+| `Esc` | Close the active panel. From character select, return to the title. From the title or the world with no panel open, quit. |
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.5 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.7 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

@@ -86,7 +86,7 @@ impl MessageTable {
         for ch in raw.chars() {
             match ch {
                 '\\' => out.push('\n'),
-                '~' => out.push(' '),
+                '~' => out.push('\u{0c}'),
                 '*' => {
                     if let Some(s) = star_sub {
                         out.push_str(s);
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(table.ui_strings.len(), 2);
         assert_eq!(table.dialogue_strings.len(), 1);
         assert_eq!(table.format(0, Some("the Himukk")).as_deref(), Some("Hello the Himukk\nnext line"));
-        assert_eq!(table.format(MSG_SPLIT_ID, None).as_deref(), Some("Plains dialogue more"));
+        assert_eq!(table.format(MSG_SPLIT_ID, None).as_deref(), Some("Plains dialogue\u{0c}more"));
     }
 
     #[test]

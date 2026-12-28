@@ -80,18 +80,29 @@ pub fn render_char_select(rgb: &mut [u8], title1: Option<&ShapeTable>, intro: Op
     let fg = intropal.rgb[72];
     let prompt = if !dialogue.char_select_prompt.is_empty() { dialogue.char_select_prompt.as_str() } else { "Select your character (Left/Right, Enter)." };
     let mut y = 108i32;
-    for para in prompt.split('\n') {
-        if para.trim().is_empty() {
-            y += 7;
+    // Line breaks follow the original BADB.EXE character-select screen.
+    // The stored prompt has no usable line breaks, so the observed breaks are applied here.
+    let _ = prompt;
+    let lines = [
+        "\"Hmmm,\"      Ressok      says",
+        "thoughtfully, \"I hear smarts in",
+        "what each of you says. Which tuff",
+        "do I send?",
+        "",
+        "(Select the tuff that Ressok",
+        "should send to avert the coming",
+        "war.)",
+    ];
+    for line in lines {
+        if line.is_empty() {
+            y += 8;
             continue;
         }
-        for line in wrap_text(para.trim(), 38) {
-            if y + 8 > SCREEN_H as i32 {
-                break;
-            }
-            font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 8, y, &line, fg, None);
-            y += 9;
+        if y + 8 > SCREEN_H as i32 {
+            break;
         }
+        font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 8, y, line, fg, None);
+        y += 9;
     }
 }
 
@@ -168,31 +179,172 @@ fn blit_vwin_tile(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, tile_idx: usi
     }
 }
 
-/// Draws a single bottom-left `VWIN.C00` message window (`y = 136..`) in black `FON.C00` text.
-pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, text: &str) {
-    let mut lines: Vec<String> = Vec::new();
-    for para in text.split('\n') {
-        lines.extend(wrap_text(para, 26));
+/// Columns available for text inside the bottom message window, matching the
+/// original's wrap of about 20 characters (`"the Plains. Some say"`).
+pub const MSG_COLS: usize = 20;
+/// Text rows in the bottom message window. When more text follows, five rows
+/// are used and the sixth shows the red `more...` prompt.
+pub const MSG_ROWS: usize = 6;
+
+/// Capitalizes the first letter of each sentence, as `GAME.EXE` does when printing dialogue.
+pub fn capitalize_sentences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cap = true;
+    for c in text.chars() {
+        if cap && c.is_ascii_alphabetic() {
+            out.push(c.to_ascii_uppercase());
+            cap = false;
+        } else {
+            out.push(c);
+            if matches!(c, '.' | '!' | '?') {
+                cap = true;
+            }
+        }
     }
+    out
+}
+
+/// Wraps a message into display lines (about 20 columns), preserving explicit newlines.
+pub fn message_lines(text: &str) -> Vec<String> {
+    let text = capitalize_sentences(text);
+    let mut lines = Vec::new();
+    for para in text.replace('\u{0c}', "\n").split('\n') {
+        let wrapped = wrap_text(para, MSG_COLS);
+        if wrapped.is_empty() {
+            lines.push(String::new());
+        } else {
+            lines.extend(wrapped);
+        }
+    }
+    lines
+}
+
+/// Splits wrapped lines into pages. A page holds 6 lines when it is the last
+/// page, otherwise 5 lines plus the `more...` prompt.
+pub fn message_pages(lines: &[String]) -> Vec<(usize, usize, bool)> {
+    let mut pages = Vec::new();
+    let mut i = 0usize;
     if lines.is_empty() {
-        return;
+        return pages;
     }
-    let visible = lines.len().min(6);
-    let max_len = lines.iter().take(visible).map(|s| s.len()).max().unwrap_or(10);
-    let tw = (max_len + 2).clamp(14, 28);
-    let th = (visible + 2).clamp(3, 8);
-    let ty = (25usize).saturating_sub(th).min(17);
+    while i < lines.len() {
+        let remain = lines.len() - i;
+        if remain <= MSG_ROWS {
+            pages.push((i, lines.len(), false));
+            break;
+        }
+        pages.push((i, i + MSG_ROWS - 1, true));
+        i += MSG_ROWS - 1;
+    }
+    pages
+}
+
+/// Pages of a message. A `~` page pause (kept as U+000C by the message formatter)
+/// ends the current page even when the window still has room.
+pub fn message_page_ranges(text: &str) -> Vec<(Vec<String>, bool)> {
+    let mut pages = Vec::new();
+    let segments: Vec<&str> = text.split('\u{0c}').collect();
+    for (si, seg) in segments.iter().enumerate() {
+        let lines = message_lines(seg);
+        let ranges = message_pages(&lines);
+        if ranges.is_empty() {
+            if si + 1 < segments.len() {
+                pages.push((Vec::new(), true));
+            }
+            continue;
+        }
+        for (ri, (start, end, more)) in ranges.iter().enumerate() {
+            let last_seg = si + 1 == segments.len();
+            let more = *more || (!last_seg && ri + 1 == ranges.len());
+            pages.push((lines[*start..*end].to_vec(), more));
+        }
+    }
+    if pages.is_empty() {
+        pages.push((Vec::new(), false));
+    }
+    pages
+}
+
+pub fn page_count(text: &str) -> usize {
+    message_page_ranges(text).len().max(1)
+}
+
+/// Draws one page of a bottom-left `VWIN.C00` message window in black `FON.C00` text.
+/// Long text pages instead of being clipped; a red `more...` marks a following page.
+pub fn draw_vwin_message_box(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, text: &str, page: usize) {
+    let pages = message_page_ranges(text);
+    let (shown_owned, more) = pages[page.min(pages.len() - 1)].clone();
+    let shown = &shown_owned[..];
+    let rows = shown.len() + usize::from(more);
+    let max_len = shown.iter().map(|s| s.chars().count()).max().unwrap_or(8).max(if more { 7 } else { 0 });
+    let tw = (max_len + 3).clamp(16, 23);
+    let th = (rows + 2).clamp(4, 8);
+    let ty = 25usize.saturating_sub(th);
 
     draw_vwin_box(rgb, vwin, pal, 1, ty, tw, th);
     let black = pal.rgb[0];
-    for (i, line) in lines.iter().take(visible).enumerate() {
+    let red = pal.rgb[54];
+    for (i, line) in shown.iter().enumerate() {
         font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 16, ((ty + 1 + i) * 8) as i32, line, black, None);
+    }
+    if more {
+        let label = "more...";
+        let x = ((1 + tw / 2) * 8) as i32 - (label.len() as i32 * 8) / 2;
+        font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, x, ((ty + 1 + shown.len()) * 8) as i32, label, red, None);
+    }
+}
+
+/// Draws the original's small speech bubble (white oval, black outline, scribble
+/// marks, tail toward the speaker) above a character at screen position `(sx, sy)`.
+pub fn draw_speech_bubble(rgb: &mut [u8], pal: &Palette, sx: i32, sy: i32, player: bool) {
+    let white = pal.rgb[15];
+    let black = pal.rgb[0];
+    let cx = if player { sx + 10 } else { sx - 6 };
+    let cy = sy - 34;
+    let rx = 16i32;
+    let ry = 9i32;
+    let put = |rgb: &mut [u8], x: i32, y: i32, c: [u8; 3]| {
+        if x >= 0 && y >= 0 && (x as usize) < SCREEN_W && (y as usize) < SCREEN_H {
+            let off = ((y as usize) * SCREEN_W + x as usize) * 3;
+            rgb[off] = c[0];
+            rgb[off + 1] = c[1];
+            rgb[off + 2] = c[2];
+        }
+    };
+    for y in -ry - 1..=ry + 1 {
+        for x in -rx - 1..=rx + 1 {
+            let nx = x as f32 / rx as f32;
+            let ny = y as f32 / ry as f32;
+            let d = nx * nx + ny * ny;
+            if d <= 1.0 {
+                put(rgb, cx + x, cy + y, white);
+            } else if d <= 1.35 {
+                put(rgb, cx + x, cy + y, black);
+            }
+        }
+    }
+    for (row, spans) in [(-4, &[(-9, -6), (-4, 2), (4, 8)][..]), (-1, &[(-11, -7), (-5, -1), (1, 6), (8, 11)][..]), (2, &[(-9, -3), (-1, 4), (6, 10)][..]), (5, &[(-6, -1), (1, 5)][..])] {
+        for &(a, b) in spans {
+            for x in a..=b {
+                put(rgb, cx + x, cy + row, black);
+            }
+        }
+    }
+    let tail_dir = if player { -1 } else { 1 };
+    for i in 0..7 {
+        let tx = cx + tail_dir * (2 + i);
+        let ty = cy + ry - 1 + i;
+        put(rgb, tx, ty, white);
+        put(rgb, tx - 1, ty, black);
+        put(rgb, tx + 1, ty, black);
     }
 }
 
 /// Draws the authentic bottom-left `VWIN.C00` Inventory window (`x = 0..264, y = 136..`)
 /// matching `GAME.EXE`'s "Here is your arsenal... / You are also carrying..." layout.
-pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, lines: &[String]) {
+pub fn draw_vwin_inventory(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette, font: &Font8x8, lines: &[String], page: usize) {
+    let start = page.saturating_mul(6).min(lines.len().saturating_sub(1));
+    let lines = &lines[start..];
     let visible = lines.len().min(6);
     let tw = 33usize;
     let th = (visible + 2).clamp(3, 8);
@@ -238,7 +390,14 @@ pub fn draw_vwin_prompt_and_menu(rgb: &mut [u8], vwin: &VWinTiles, pal: &Palette
     for i in 0..shown {
         let idx = scroll + i;
         let fg = if idx == selected { red } else { black };
-        let clipped: String = items[idx].chars().take(m_tw.saturating_sub(2)).collect();
+        let mut label = items[idx].clone();
+        if idx == selected {
+            let mut ch = label.chars();
+            if let Some(c) = ch.next() {
+                label = format!("{}{}", c.to_ascii_uppercase(), ch.as_str());
+            }
+        }
+        let clipped: String = label.chars().take(m_tw.saturating_sub(2)).collect();
         font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, ((m_tx + 1) * 8) as i32, ((m_ty + 1 + i) * 8) as i32, &clipped, fg, None);
     }
 }

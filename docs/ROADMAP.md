@@ -34,14 +34,16 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 - [x] Render NPCs (`VPEP.C00..01` & `VMON`), wilderness monsters (`VMON.C00..26`), and ground items (`VOBJ.C00`) on the map with directional animation, Y-sorting, and entity collision
 - [x] Day/night cycle (`VDAY.C00..03`, Dawn/Day/Dusk/Night/Underground sky backdrops + NPC schedules) and directional player sprite facing (`VPC.C00..02`)
 
-## Phase 3 — Core Gameplay Loop (In Progress — Part 1 reworked for DOSBox fidelity in 0.1.0-alpha.6)
+## Phase 3 — Core Gameplay Loop (In Progress — Part 1 reworked for DOSBox fidelity in 0.1.0-alpha.7)
 
 - [x] Faithful character selection flow (Dekker, Jakka, Varigg) matching `BADB.EXE` (`TITLE1.SHP` + `TITLEPAL.VGA`, `INTRO.SHP` portrait lineup & pointing hand with `INTROPAL.VGA`, runtime-loaded prompt text, no invented stats)
 - [x] Authentic `VBOT.C00` bottle HP gauge using `GAME.EXE`'s per-character `DS:0x334a` lookup tables (Dekker 25, Varigg 30, Jakka 20) and exact 2-shape clipping
 - [x] Authentic `VWIN.C00` (83× 8×8 riveted scrap-metal tile) floating UI windows for Talk, Inventory, Examine, Use, and Options with `FON.C00` black text and red (`VPAL[54]`) selection highlight
 - [x] Dialogue & message decoder for `MSG.C00` (UI strings) and `MSG.001` (NPC conversations) loaded at runtime, using original NPC names (`DS:0x4aa5`), `MISSION_MSG_TBL` / `CHITCHAT_MSG_TBL`, and `GAM+5345` `known_topics` progression
-- [x] Faithful `Use` behavior (food heals 8 HP capped at `max_hp`, weapons equip, other items print their `use_msg_id` message rather than inventing healing) and safe Inventory controls (no accidental `D` drop key)
-- [x] Debug text overlays (layer name, coordinates, `BLOCKED`) behind a toggle (`F3` / `--debug`) that is off by default
+- [x] `Use` behavior: food heals 8 HP capped at `max_hp`; a weapon is recorded as the readied weapon and shows its `use_msg_id` message, but combat is not implemented so readying a weapon has no further effect; other items print their `use_msg_id` message. Inventory has no drop key.
+- [x] Debug text overlays (layer name, coordinates, `BLOCKED`) behind a toggle (`F3` / `--debug`) that is off by default. Options does not toggle debug.
+- [x] Message boxes page long text with a red `more...` prompt. Talk shows the player's quoted question and a speech bubble before the NPC reply.
+- [ ] Character select still uses `FON.C00`; the original `BADB.EXE` character-select font and exact backdrop placement are not fully matched.
 - [ ] Story-gated portal activation, locked doors/keys, and underground machinery switches (`TYPE & 0x0100`)
 - [ ] Real-time / action-RPG combat, melee/ranged projectiles (`VMIS.C00`), explosions (`VEXP.C00`), and enemy AI
 - [ ] Save/load compatibility with original `GAM.00x` save slots

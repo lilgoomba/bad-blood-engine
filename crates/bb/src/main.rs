@@ -36,6 +36,7 @@ enum Mode {
 enum StartupPanel {
     Talk,
     TalkTopics,
+    TalkQuestion,
     TalkReply,
     Inventory,
     Examine,
@@ -48,6 +49,8 @@ enum StartupPanel {
 enum TalkStage {
     MainMenu,
     TopicMenu,
+    /// Player's question line, shown before the NPC reply.
+    Question,
     Message,
 }
 
@@ -58,6 +61,10 @@ struct TalkState {
     stage: TalkStage,
     selected: usize,
     message: String,
+    /// Quoted player question shown before the reply (None for chitchat).
+    question: Option<String>,
+    /// Current page of message.
+    page: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +150,7 @@ fn parse_cli() -> Result<Cli, String> {
                 cli.startup_panel = Some(match p.to_ascii_lowercase().as_str() {
                     "talk" => StartupPanel::Talk,
                     "talk-topics" => StartupPanel::TalkTopics,
+                    "talk-question" => StartupPanel::TalkQuestion,
                     "talk-reply" => StartupPanel::TalkReply,
                     "inventory" | "inv" => StartupPanel::Inventory,
                     "examine" | "exam" => StartupPanel::Examine,
@@ -262,10 +270,10 @@ fn print_help() {
     println!("CONTROLS (in world mode):");
     println!("  Arrows / WASD  Move player (with terrain, building & entity collision)");
     println!("  T              Talk to nearby NPC (opens conversation panel)");
-    println!("  I              Inventory (view, use, or drop carried items)");
-    println!("  E              Examine nearby NPCs, creatures, and items");
-    println!("  U              Use carried item");
-    println!("  O              Options menu (rest, difficulty, debug toggle, character select, quit)");
+    println!("  I              Inventory (list carried items; Enter/Space pages or closes)");
+    println!("  E              Examine a carried item");
+    println!("  U              Use a carried item (food heals; weapons are only recorded)");
+    println!("  O              Options (pause, save/load, Wimp/Warrior mode, joystick, quit)");
     println!("  G              Pick up adjacent ground item");
     println!("  N              Cycle time of day (Dawn / Day / Dusk / Night)");
     println!("  F3             Toggle debug overlay (layer, coords, collision notices)");
@@ -397,6 +405,10 @@ struct State {
     npcs: Vec<LiveNpc>,
     monsters: Vec<LiveMonster>,
     panel: ActivePanel,
+    /// Page index for ActivePanel::Message and the inventory list.
+    panel_page: usize,
+    /// Weapon most recently readied with Use. Combat is not implemented, so this has no gameplay effect yet.
+    equipped_weapon: Option<u8>,
     title_tick: usize,
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
@@ -501,7 +513,7 @@ impl State {
             return;
         };
         let npc_name = assets.dialogue.npc_name(npc_id as u8).unwrap_or_else(|| "them".into());
-        self.panel = ActivePanel::Talk(TalkState { npc_id, npc_name, stage: TalkStage::MainMenu, selected: 0, message: String::new() });
+        self.panel = ActivePanel::Talk(TalkState { npc_id, npc_name, stage: TalkStage::MainMenu, selected: 0, message: String::new(), question: None, page: 0 });
     }
 
     fn activate_talk_choice(&mut self, assets: &Assets) {
@@ -517,7 +529,7 @@ impl State {
                     if msg.is_empty() {
                         self.panel = ActivePanel::None;
                     } else {
-                        self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, message: msg, ..ts });
+                        self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, message: msg, question: None, page: 0, ..ts });
                     }
                 }
                 _ => {
@@ -541,16 +553,34 @@ impl State {
                         }
                     }
                 };
-                self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, message: reply, ..ts });
+                let question = match topic_opt {
+                    None => assets.messages.format(41, None),
+                    Some(tid) => {
+                        let noun = assets.dialogue.noun(*tid, false).unwrap_or_default();
+                        let qid = if self.next_rand() & 1 == 0 { 42 } else { 43 };
+                        assets.messages.format_subs(qid, None, Some(&noun), None)
+                    }
+                }
+                .map(|q| format!("\"{}\"", q.trim_matches('"')));
+                let stage = if question.is_some() { TalkStage::Question } else { TalkStage::Message };
+                self.panel = ActivePanel::Talk(TalkState { stage, message: reply, question, page: 0, ..ts });
+            }
+            TalkStage::Question => {
+                self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::Message, page: 0, ..ts });
             }
             TalkStage::Message => {
-                self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::MainMenu, selected: 0, message: String::new(), ..ts });
+                let pages = ui::page_count(&ts.message);
+                if ts.page + 1 < pages {
+                    self.panel = ActivePanel::Talk(TalkState { page: ts.page + 1, ..ts });
+                } else {
+                    self.panel = ActivePanel::Talk(TalkState { stage: TalkStage::MainMenu, selected: 0, message: String::new(), question: None, page: 0, ..ts });
+                }
             }
         }
     }
 
     fn inventory_lines(&self, assets: &Assets) -> Vec<String> {
-        let mut weapons: Vec<String> = Vec::new();
+        let mut weapons: Vec<(u8, String)> = Vec::new();
         let mut gear: Vec<String> = Vec::new();
         for (t, def) in self.item_types.iter().enumerate() {
             if def.carried_qty == 0 {
@@ -561,9 +591,9 @@ impl State {
             if def.category == 0 || def.category == 5 {
                 if def.max_qty > 1 {
                     let pad = 21usize.saturating_sub(name.len() + 3);
-                    weapons.push(format!("{name}...{:>pad$} Shells", def.carried_qty));
+                    weapons.push((def.category, format!("{name}...{:>pad$} Shells", def.carried_qty)));
                 } else {
-                    weapons.push(name);
+                    weapons.push((def.category, name));
                 }
             } else if def.category == 3 {
                 gear.push(format!("{} portions of {name}", def.carried_qty));
@@ -580,7 +610,9 @@ impl State {
         let mut lines = Vec::new();
         if !weapons.is_empty() {
             lines.push("Here is your arsenal...".into());
-            lines.extend(weapons);
+            // Original inventory lists category-5 weapons (eye beam) before category-0 weapons (nades).
+            weapons.sort_by_key(|(cat, _)| std::cmp::Reverse(*cat));
+            lines.extend(weapons.into_iter().map(|(_, line)| line));
         }
         if !gear.is_empty() {
             lines.push("You are also carrying...".into());
@@ -634,7 +666,9 @@ impl State {
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             0 | 5 => {
-                // Weapon: ready/equip, display MSG.C00[use_msg_id]
+                // Weapon: remember it as the readied weapon and show MSG.C00[use_msg_id].
+                // Combat is not implemented, so readying a weapon has no further effect yet.
+                self.equipped_weapon = Some(item_type);
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             _ => {
@@ -1141,11 +1175,11 @@ fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
     match &state.panel {
         ActivePanel::None => {}
         ActivePanel::Message(msg) => {
-            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, msg);
+            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, msg, state.panel_page);
         }
         ActivePanel::Inventory => {
             let lines = state.inventory_lines(assets);
-            ui::draw_vwin_inventory(rgb, vwin, &assets.vpal, &assets.font, &lines);
+            ui::draw_vwin_inventory(rgb, vwin, &assets.vpal, &assets.font, &lines, state.panel_page);
         }
         ActivePanel::Talk(ts) => match ts.stage {
             TalkStage::MainMenu => {
@@ -1158,8 +1192,12 @@ fn render_active_panel(assets: &Assets, state: &State, rgb: &mut [u8]) {
                 let choices: Vec<String> = state.talk_topic_choices(assets).into_iter().map(|(l, _)| l).collect();
                 ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &choices, ts.selected);
             }
+            TalkStage::Question => {
+                let q = ts.question.as_deref().unwrap_or("");
+                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, q, 0);
+            }
             TalkStage::Message => {
-                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &ts.message);
+                ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &ts.message, ts.page);
             }
         },
         ActivePanel::Examine { selected } => {
@@ -1227,6 +1265,19 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
             render_world_entities(assets, state, rgb, left, top, vx, vy, vw, vh);
 
             render_active_panel(assets, state, rgb);
+            if let ActivePanel::Talk(ts) = &state.panel {
+                if matches!(ts.stage, TalkStage::Question | TalkStage::Message) {
+                    let player_speaking = ts.stage == TalkStage::Question;
+                    let (sx, sy) = if player_speaking {
+                        (vx as i32 + (state.player.cell_x * CELL_SIZE as i32 + 4) - left, vy as i32 + (state.player.cell_y * CELL_SIZE as i32 + 4) - top)
+                    } else if let Some(npc) = state.npcs.iter().find(|n| n.npc_id == ts.npc_id) {
+                        (vx as i32 + (npc.cell_x * CELL_SIZE as i32 + 4) - left, vy as i32 + (npc.cell_y * CELL_SIZE as i32 + 4) - top)
+                    } else {
+                        (vx as i32 + (state.player.cell_x * CELL_SIZE as i32 + 4) - left, vy as i32 + (state.player.cell_y * CELL_SIZE as i32 + 4) - top)
+                    };
+                    ui::draw_speech_bubble(rgb, &assets.vpal, sx, sy, player_speaking);
+                }
+            }
 
             if state.show_debug {
                 let mode_tag = if state.free_cam { "FREE" } else { "WALK" };
@@ -1254,16 +1305,39 @@ fn handle_panel_key(kc: Keycode, state: &mut State, assets: &Assets) {
 
     match &mut state.panel {
         ActivePanel::None => {}
-        ActivePanel::Message(_) => match kc {
-            Keycode::Escape | Keycode::Return | Keycode::Space => state.panel = ActivePanel::None,
+        ActivePanel::Message(msg) => match kc {
+            Keycode::Escape => {
+                state.panel = ActivePanel::None;
+                state.panel_page = 0;
+            }
+            Keycode::Return | Keycode::Space => {
+                if state.panel_page + 1 < ui::page_count(msg) {
+                    state.panel_page += 1;
+                } else {
+                    state.panel = ActivePanel::None;
+                    state.panel_page = 0;
+                }
+            }
             _ => {}
         },
         ActivePanel::Inventory => match kc {
-            Keycode::Escape | Keycode::I | Keycode::Return | Keycode::Space => state.panel = ActivePanel::None,
+            Keycode::Escape | Keycode::I => {
+                state.panel = ActivePanel::None;
+                state.panel_page = 0;
+            }
+            Keycode::Return | Keycode::Space => {
+                let pages = state.inventory_lines(assets).len().div_ceil(6).max(1);
+                if state.panel_page + 1 < pages {
+                    state.panel_page += 1;
+                } else {
+                    state.panel = ActivePanel::None;
+                    state.panel_page = 0;
+                }
+            }
             _ => {}
         },
         ActivePanel::Talk(ts) => match ts.stage {
-            TalkStage::Message => match kc {
+            TalkStage::Question | TalkStage::Message => match kc {
                 Keycode::Escape => state.panel = ActivePanel::None,
                 Keycode::Return | Keycode::Space => state.activate_talk_choice(assets),
                 _ => {}
@@ -1465,6 +1539,8 @@ fn run() -> Result<(), String> {
         npcs: Vec::new(),
         monsters: Vec::new(),
         panel: ActivePanel::None,
+        panel_page: 0,
+        equipped_weapon: None,
         title_tick: 0,
         debug_msg: String::new(),
         debug_until: Instant::now(),
@@ -1490,9 +1566,17 @@ fn run() -> Result<(), String> {
                     state.activate_talk_choice(&assets);
                 }
             }
+            StartupPanel::TalkQuestion => {
+                state.open_talk(&assets);
+                if matches!(state.panel, ActivePanel::Talk(_)) {
+                    state.activate_talk_choice(&assets);
+                    state.activate_talk_choice(&assets);
+                }
+            }
             StartupPanel::TalkReply => {
                 state.open_talk(&assets);
                 if matches!(state.panel, ActivePanel::Talk(_)) {
+                    state.activate_talk_choice(&assets);
                     state.activate_talk_choice(&assets);
                     state.activate_talk_choice(&assets);
                 }
