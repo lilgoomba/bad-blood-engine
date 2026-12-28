@@ -50,7 +50,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 
 ## Phase 4 — Audio, Cutscenes & Beta Release
 
-- [ ] Full intro, credits, and ending sequences (`INTRO.CON`, `INTRO.SHP`, `CREDITS.SHP`, `END.SHP`)
+- [x] `BADB.EXE` attract sequence through the Begin/Continue menu (Origin logo, farm, sunset and explosion, title logo, desert credits, menu), compared with DOSBox. Ending sequence (`END.SHP`) and the story intro (`INTRO.SHP` / `INTRO.CON`) are not implemented.
 - [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
 - [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
 - [ ] Optional quality-of-life improvements: optional "full screen + HUD" mode removing the Populux TV frame, key remapping, controller support, optional automap

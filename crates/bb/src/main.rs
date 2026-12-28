@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, feature = "windows-gui"), windows_subsystem = "windows")]
 
+mod intro;
 mod ui;
 
 use bb_assets::font::Font8x8;
@@ -94,6 +95,7 @@ struct Cli {
     free_cam: bool,
     walk_script: Option<String>,
     screenshot: Option<PathBuf>,
+    intro_ms: Option<u32>,
     scale: usize,
     show_version: bool,
     show_help: bool,
@@ -117,6 +119,7 @@ impl Default for Cli {
             free_cam: false,
             walk_script: None,
             screenshot: None,
+            intro_ms: None,
             scale: 3,
             show_version: false,
             show_help: false,
@@ -225,6 +228,10 @@ fn parse_cli() -> Result<Cli, String> {
                 let s = args.next().ok_or("--walk requires steps like 'e6,s4'")?;
                 cli.walk_script = Some(s);
             }
+            "--intro-ms" => {
+                let v = args.next().ok_or("--intro-ms requires milliseconds")?;
+                cli.intro_ms = Some(v.parse().map_err(|_| "invalid --intro-ms")?);
+            }
             "--screenshot" => {
                 let p = args.next().ok_or("--screenshot requires a PNG path")?;
                 cli.screenshot = Some(PathBuf::from(p));
@@ -307,6 +314,7 @@ struct Assets {
     title1: Option<ShapeTable>,
     intro: Option<ShapeTable>,
     credits1: Option<ShapeTable>,
+    credits: Option<ShapeTable>,
     intro_font: Option<bb_assets::font::IntroFont>,
     char_select_prompt: Vec<u8>,
     tv_title: ShapeTable,
@@ -336,6 +344,7 @@ impl Assets {
         let title1 = dir.read_file("TITLE1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let intro = dir.read_file("INTRO.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let credits1 = dir.read_file("CREDITS1.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
+        let credits = dir.read_file("CREDITS.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let intro_font = dir.read_file("BADBLOOD.SET").ok().and_then(|b| bb_assets::font::IntroFont::parse(b).ok());
         let char_select_prompt = dir.read_file("BADB.EXE").ok().map(|b| extract_char_select_prompt(&b)).unwrap_or_default();
         let tv_title = ShapeTable::from_lzw(&dir.read_file("VBBB.C00")?)?;
@@ -375,6 +384,7 @@ impl Assets {
             title1,
             intro,
             credits1,
+            credits,
             intro_font,
             char_select_prompt,
             tv_title,
@@ -455,6 +465,8 @@ struct State {
     /// Weapon most recently readied with Use. Combat is not implemented, so this has no gameplay effect yet.
     equipped_weapon: Option<u8>,
     title_tick: usize,
+    intro_started: Instant,
+    intro_ms_override: Option<u32>,
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
     debug_until: Instant,
@@ -1267,14 +1279,19 @@ fn render_frame(assets: &Assets, state: &State, rgb: &mut [u8]) {
     rgb.fill(0);
     match state.mode {
         Mode::Title => {
-            if let Some(t1) = &assets.title1 {
-                let idx = state.title_tick % t1.len().max(1);
-                let _ = t1.blit_rgb(idx, &assets.tpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
-            } else if let Some(t0) = &assets.title0 {
-                let idx = state.title_tick % t0.len().max(1);
-                let _ = t0.blit_rgb(idx, &assets.tpal, rgb, SCREEN_W, SCREEN_H, 0, 0);
-            }
-            assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, 48, 186, "PRESS ENTER TO BEGIN", [255, 224, 96], Some([0, 0, 0]));
+            let elapsed = state.intro_ms_override.unwrap_or_else(|| state.intro_started.elapsed().as_millis() as u32);
+            intro::render(
+                &intro::IntroAssets {
+                    title0: assets.title0.as_ref(),
+                    title1: assets.title1.as_ref(),
+                    credits: assets.credits.as_ref(),
+                    credits1: assets.credits1.as_ref(),
+                    titlepal: &assets.tpal,
+                    intropal: &assets.intropal,
+                },
+                elapsed,
+                rgb,
+            );
         }
         Mode::CharSelect => {
             ui::render_char_select(rgb, assets.credits1.as_ref(), assets.intro.as_ref(), &assets.intropal, assets.intro_font.as_ref(), &assets.char_select_prompt, state.char_select_cursor);
@@ -1587,6 +1604,8 @@ fn run() -> Result<(), String> {
         panel_page: 0,
         equipped_weapon: None,
         title_tick: 0,
+        intro_started: Instant::now(),
+        intro_ms_override: cli.intro_ms,
         debug_msg: String::new(),
         debug_until: Instant::now(),
         should_quit: false,
@@ -1683,7 +1702,25 @@ fn run() -> Result<(), String> {
             match event {
                 Event::Quit { .. } => state.should_quit = true,
                 Event::KeyDown { keycode: Some(kc), repeat: false, .. } => match state.mode {
-                    Mode::Title | Mode::TvTitle => match kc {
+                    Mode::Title => match kc {
+                        Keycode::Escape => state.should_quit = true,
+                        Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
+                            let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                            if intro::on_menu(elapsed) {
+                                state.char_select_cursor = state.char_idx;
+                                state.mode = Mode::CharSelect;
+                            } else {
+                                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                            }
+                        }
+                        _ => {
+                            let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                            if !intro::on_menu(elapsed) {
+                                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                            }
+                        }
+                    },
+                    Mode::TvTitle => match kc {
                         Keycode::Escape => state.should_quit = true,
                         Keycode::Return | Keycode::Space => {
                             state.char_select_cursor = state.char_idx;
@@ -1692,7 +1729,10 @@ fn run() -> Result<(), String> {
                         _ => {}
                     },
                     Mode::CharSelect => match kc {
-                        Keycode::Escape => state.mode = Mode::Title,
+                        Keycode::Escape => {
+                            state.mode = Mode::Title;
+                            state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                        }
                         Keycode::Left | Keycode::A => {
                             state.char_select_cursor = (state.char_select_cursor + 2) % 3;
                         }

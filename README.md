@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.8 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.9 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -22,7 +22,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
-  - Plays the animated title sequence (`TITLE0.SHP` / `TITLE1.SHP`), Populux TV title screen (`VBBB.C00`), and character selection flow (Dekker, Jakka, Varigg)
+  - Plays the `BADB.EXE` attract sequence: Origin logo (`CREDITS.SHP`), farm and sunset (`TITLE0.SHP`), Bad Blood logo (`CREDITS1.SHP`), desert credits (`TITLE1.SHP` overlays plus `CREDITS.SHP` text), then the Begin/Continue menu. Palettes are `TITLEPAL.VGA` and `INTROPAL.VGA`, converted from the VGA DAC the way `BADB.EXE` loads them. The invented "PRESS ENTER TO BEGIN" overlay is gone. Any key during the attract jumps to the menu; `1`, `Enter`, or `Space` on the menu opens character select. `--intro-ms N` freezes the sequence at N milliseconds for screenshots.
   - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
   - Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels drawn with `VWIN.C00`
   - NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE`. After a topic is chosen, the player's quoted question is shown with a speech bubble, then the NPC reply. Long message boxes page with a red `more...` prompt instead of clipping.
@@ -65,13 +65,13 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.8-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.9-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
 | Key | Action |
 | --- | --- |
-| `Enter` / `Space` | Advance Title → Populux TV → Character Select. In a panel, confirm the selection or advance to the next page of a message. |
+| `Enter` / `Space` | During the attract, jump to the Begin/Continue menu. On that menu, open character select. On the Populux TV screen, open character select. In a panel, confirm the selection or advance to the next page of a message. |
 | `Arrows` / `WASD` | Move the player. In menus, Up/Down (or W/S) change the selection. On character select, Left/Right (or A/D) change the highlighted character. Hold `Shift` to move faster, or to pan faster in free-camera mode. |
 | `T` | Talk to a nearby NPC |
 | `I` | Inventory: list carried items. `Enter`/`Space` shows the next page if the list is longer than the window, otherwise closes it. `I` or `Esc` closes it. There is no drop command. |
@@ -82,7 +82,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.8-x86_64.AppImage` is in `~/games`
 | `F3` | Toggle the debug overlay (layer name, coordinates, collision notices). Off by default. |
 | `N` | Cycle day/night phase (Dawn / Day / Dusk / Night) |
 | `F` | Toggle debug free-camera mode (no collision) |
-| `1` / `2` / `3` | In the world, jump to Overworld / Crater / Underground. On character select, choose a character. |
+| `1` / `2` / `3` | On the Begin/Continue menu, `1` begins a new game and opens character select. In the world, jump to Overworld / Crater / Underground. On character select, choose a character. |
 | `C` | Cycle the player character sprite |
 | `H` | Toggle the Populux TV frame |
 | `F1` | Return to character select |
@@ -90,7 +90,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.8-x86_64.AppImage` is in `~/games`
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.8 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.9 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License
