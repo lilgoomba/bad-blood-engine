@@ -3157,7 +3157,7 @@ fn run() -> Result<(), String> {
                 Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => {
                     let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
                     if !typing_name && kc == Keycode::M && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
-                        if let (Some(ref mut ae), Some(ref a)) = (audio_engine.as_mut(), assets.audio.as_ref()) {
+                        if let (Some(ae), Some(a)) = (audio_engine.as_mut(), assets.audio.as_ref()) {
                             let outcome = ae.cycle_device(a);
                             state.set_toast(outcome.notice, 3);
                         }

@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(found.kind, "CM-32L");
 
         // Invalid fake ROM bytes must fail cleanly without panicking
-        assert!(Mt32RomSet::discover(&[dir1.clone()]).is_err());
+        assert!(Mt32RomSet::discover(std::slice::from_ref(&dir1)).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

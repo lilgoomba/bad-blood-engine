@@ -1672,7 +1672,7 @@ impl Mt32Sequencer {
                         self.chan_vel[lo] = Self::decode_vel(vol);
                     }
                 }
-                0x4 | 0x5 | 0x6 => {
+                0x4..=0x6 => {
                     let _ = self.read_u8();
                 }
                 0x7 => {
@@ -1730,19 +1730,19 @@ impl Mt32Sequencer {
 
 /// Active music backend inside `AudioMixer`.
 pub enum MusicPlayer {
-    Adlib(MdrvSequencer),
-    Tandy(TandySequencer),
+    Adlib(Box<MdrvSequencer>),
+    Tandy(Box<TandySequencer>),
     Mt32(Box<Mt32Player>),
     Gm(Box<GmPlayer>),
 }
 
 impl MusicPlayer {
     pub fn new_adlib(sample_rate: u32) -> Self {
-        Self::Adlib(MdrvSequencer::new(sample_rate))
+        Self::Adlib(Box::new(MdrvSequencer::new(sample_rate)))
     }
 
     pub fn new_tandy(sample_rate: u32) -> Self {
-        Self::Tandy(TandySequencer::new(sample_rate))
+        Self::Tandy(Box::new(TandySequencer::new(sample_rate)))
     }
 
     pub fn new_mt32(roms: &Mt32RomSet, sample_rate: u32) -> std::result::Result<Self, String> {
