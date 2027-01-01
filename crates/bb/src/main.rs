@@ -5,8 +5,8 @@ mod intro;
 mod ui;
 
 use bb_assets::audio::{
-    AudioAssets, MusicTrack, SFX_BEEP, SFX_BUMP, SFX_DEFLECT, SFX_DOOR_SWITCH, SFX_EXPLOSION, SFX_HAZARD_HIT, SFX_HIT, SFX_PICKUP, SFX_STAIRS, SFX_STEP_INDOOR, SFX_STEP_OUTDOOR, SFX_TELEPORT,
-    SFX_WALL_HIT,
+    AudioAssets, MusicDevice, MusicTrack, SFX_BEEP, SFX_BUMP, SFX_DEFLECT, SFX_DOOR_SWITCH, SFX_EXPLOSION, SFX_HAZARD_HIT, SFX_HIT, SFX_PICKUP, SFX_STAIRS, SFX_STEP_INDOOR, SFX_STEP_OUTDOOR,
+    SFX_TELEPORT, SFX_WALL_HIT,
 };
 use bb_assets::combat::{
     apply_npc_death, compute_damage, default_weapon_for_char, CombatTables, WeaponTemplate, VEXP_DEFLECT_FRAMES, VEXP_DEFLECT_SHAPE, VEXP_EXPLOSION_FRAMES, VEXP_EXPLOSION_SHAPE, VEXP_HIT_FRAMES,
@@ -119,6 +119,9 @@ struct Cli {
     screenshot: Option<PathBuf>,
     dump_audio: Option<PathBuf>,
     no_sound: bool,
+    music_device: Option<MusicDevice>,
+    mt32_roms: Option<PathBuf>,
+    soundfont: Option<PathBuf>,
     intro_ms: Option<u32>,
     story_page: usize,
     scale: usize,
@@ -149,6 +152,9 @@ impl Default for Cli {
             screenshot: None,
             dump_audio: None,
             no_sound: false,
+            music_device: None,
+            mt32_roms: None,
+            soundfont: None,
             intro_ms: None,
             story_page: 0,
             scale: 3,
@@ -263,6 +269,18 @@ fn parse_cli() -> Result<Cli, String> {
             }
             "--no-hud" => cli.no_hud = true,
             "--no-sound" => cli.no_sound = true,
+            "--music-device" => {
+                let val = args.next().ok_or("--music-device requires adlib|tandy|mt32|gm")?;
+                cli.music_device = Some(MusicDevice::parse(&val).ok_or_else(|| format!("unknown --music-device '{val}' (expected adlib, tandy, mt32, or gm)"))?);
+            }
+            "--mt32-roms" => {
+                let val = args.next().ok_or("--mt32-roms requires a directory path")?;
+                cli.mt32_roms = Some(PathBuf::from(val));
+            }
+            "--soundfont" => {
+                let val = args.next().ok_or("--soundfont requires a .sf2 file path")?;
+                cli.soundfont = Some(PathBuf::from(val));
+            }
             "--dump-audio" => {
                 let val = args.next().ok_or("--dump-audio requires a directory path")?;
                 cli.dump_audio = Some(PathBuf::from(val));
@@ -311,7 +329,10 @@ fn print_help() {
     println!("  --panel talk|inventory|examine|use|options  Open HUD panel immediately");
     println!("  --save 0|1|2|99              GAM slot to load (default: 99 new game)");
     println!("  --map 0|1|2                  Override starting map layer");
-    println!("  --no-sound                   Disable AdLib music and PC speaker sound effects");
+    println!("  --music-device <DEV>         Music device: adlib (default), tandy, mt32, or gm");
+    println!("  --mt32-roms <DIR>            Directory containing Roland MT-32 / CM-32L ROM files");
+    println!("  --soundfont <FILE>           General MIDI .sf2 SoundFont file for --music-device gm");
+    println!("  --no-sound                   Disable music and PC speaker sound effects");
     println!("  --dump-audio <DIR>           Render sample music & SFX WAV files to <DIR> and exit");
     println!("  --char 0|1|2                 Override character (0=Vartak, 1=Jak, 2=Dekker)");
     println!("  --hp N                       Override starting HP (for bottle meter testing)");
@@ -344,7 +365,8 @@ fn print_help() {
     println!("  O              Options (pause, save/load, Wimp/Warrior mode, joystick, quit)");
     println!("  G              Pick up adjacent ground item");
     println!("  N              Cycle time of day (Dawn / Day / Dusk / Night)");
-    println!("  M              Toggle AdLib music on/off");
+    println!("  M              Toggle music on/off");
+    println!("  Shift+M        Cycle music device (AdLib / Tandy / MT-32 / General MIDI)");
     println!("  Shift+S        Toggle PC speaker sound effects on/off");
     println!("  F3             Toggle debug overlay (layer, coords, collision notices)");
     println!("  F              Toggle debug free-camera mode");
@@ -615,6 +637,9 @@ struct State {
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
     debug_until: Instant,
+    /// Brief user-visible notification (e.g. music device switch / fallback).
+    toast_msg: String,
+    toast_until: Instant,
 
     should_quit: bool,
     save_store: SaveStore,
@@ -994,6 +1019,11 @@ impl State {
     fn set_debug(&mut self, msg: impl Into<String>, secs: u64) {
         self.debug_msg = msg.into();
         self.debug_until = Instant::now() + Duration::from_secs(secs);
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>, secs: u64) {
+        self.toast_msg = msg.into();
+        self.toast_until = Instant::now() + Duration::from_secs(secs);
     }
 
     fn unlock_topic(&mut self, topic_id: usize) {
@@ -2509,6 +2539,12 @@ fn render_frame(assets: &Assets, state: &State, game_dir: &GameDir, rgb: &mut [u
             }
         }
     }
+    if !state.toast_msg.is_empty() && Instant::now() <= state.toast_until {
+        let tw = (state.toast_msg.len() * 8) as i32;
+        let tx = ((SCREEN_W as i32 - tw) / 2).max(2);
+        let ty = SCREEN_H as i32 - 12;
+        assets.font.draw_text_rgb(rgb, SCREEN_W, SCREEN_H, tx, ty, &state.toast_msg, [255, 240, 160], Some([0, 0, 0]));
+    }
 }
 
 fn keycode_to_save_char(kc: Keycode, shifted: bool) -> Option<char> {
@@ -2943,6 +2979,8 @@ fn run() -> Result<(), String> {
         ending_pending: false,
         debug_msg: String::new(),
         debug_until: Instant::now(),
+        toast_msg: String::new(),
+        toast_until: Instant::now(),
         should_quit: false,
         save_store,
         base_gam_raw: start_gam_raw.clone(),
@@ -3055,7 +3093,8 @@ fn run() -> Result<(), String> {
 
     if let Some(audio_dir) = &cli.dump_audio {
         let audio_assets = assets.audio.as_ref().ok_or("Audio files (TITLE.M, MUS.C0x, SND.000) not found in game directory")?;
-        audio::dump_wav_samples(audio_assets, audio_dir).map_err(|e| format!("Failed to write WAV samples: {e}"))?;
+        audio::dump_wav_samples(audio_assets, audio_dir, cli.music_device, cli.mt32_roms.as_deref(), cli.soundfont.as_deref(), game_dir.root())
+            .map_err(|e| format!("Failed to write WAV samples: {e}"))?;
         println!("Wrote WAV samples to {}", audio_dir.display());
         return Ok(());
     }
@@ -3100,7 +3139,13 @@ fn run() -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = creator.create_texture_streaming(PixelFormatEnum::RGB24, SCREEN_W as u32, SCREEN_H as u32).map_err(|e| format!("SDL2 texture failed: {e}"))?;
 
-    let mut audio_engine = assets.audio.as_ref().map(|a| audio::AudioEngine::new(&sdl, a, !cli.no_sound));
+    let mut audio_engine = assets.audio.as_ref().map(|a| {
+        let acfg = audio::AudioConfig::resolve(cli.music_device, cli.mt32_roms.clone(), cli.soundfont.clone(), game_dir.root().to_path_buf(), a.config_device);
+        audio::AudioEngine::new(&sdl, a, &acfg, !cli.no_sound)
+    });
+    if let Some(notice) = audio_engine.as_mut().and_then(|ae| ae.take_startup_notice()) {
+        state.set_toast(notice, 4);
+    }
     let mut events = sdl.event_pump().map_err(|e| format!("SDL2 event pump failed: {e}"))?;
     let mut last_title = Instant::now();
     let mut last_step = Instant::now();
@@ -3111,10 +3156,17 @@ fn run() -> Result<(), String> {
                 Event::Quit { .. } => state.should_quit = true,
                 Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => {
                     let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
+                    if !typing_name && kc == Keycode::M && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+                        if let (Some(ref mut ae), Some(ref a)) = (audio_engine.as_mut(), assets.audio.as_ref()) {
+                            let outcome = ae.cycle_device(a);
+                            state.set_toast(outcome.notice, 3);
+                        }
+                        continue;
+                    }
                     if !typing_name && kc == Keycode::M {
                         if let Some(ref mut ae) = audio_engine {
                             let on = ae.toggle_music();
-                            state.set_debug(if on { "MUSIC ON" } else { "MUSIC OFF" }, 2);
+                            state.set_toast(if on { "MUSIC ON" } else { "MUSIC OFF" }, 2);
                         }
                         continue;
                     }

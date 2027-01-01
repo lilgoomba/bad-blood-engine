@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.18 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.19 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -19,7 +19,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - `GAM.000..002` & `GAM.099` world-state decoder (item types & player inventory, 157 world items, 16 active entities, 146 scheduled NPCs, day/night phase, triggers) and `GEN.000` monster spawn table decoder
   - `MSG.C00` (228 UI strings) & `MSG.001` (291 NPC dialogue strings) message decoder and runtime `GAME.EXE` conversation/topic table loader
   - `BLD.000`/`HUT.000` building interior overlays, cell-level collision (`TYPE.C00..C02`), and all six inter-layer portals
-  - Pure-Rust Yamaha YM3812 (AdLib OPL2) synthesizer (`opl2`), Origin `MDRV.C00` music sequencer (`TITLE.M`, `INTRO.M`, `ENDGAME.M`, `MUS.C00..02`), and `SND.000` 4-channel PC speaker procedural SFX driver (`audio`)
+  - Selectable music backends: pure-Rust Yamaha YM3812 AdLib/OPL2 (`opl2` + `MDRV.C00`), pure-Rust TI SN76489 Tandy 3-voice PSG (`sn76489` + `MDRV.C02`), Roland MT-32 / CM-32L (`mt32` via `mt32-rs` + `MDRV.C03` + `*.MID`), and General MIDI SoundFont synth (`gm` via `rustysynth` + MT-32→GM patch translation), plus `SND.000` 4-channel PC speaker procedural SFX (`audio`)
   - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
@@ -72,7 +72,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.18-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.19-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -87,7 +87,8 @@ For example, if `bad-blood-engine-0.1.0-alpha.18-x86_64.AppImage` is in `~/games
 | `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is readied for `Space` attacks (auto-loading from reserve ammo if empty). Ammo items reload their matching weapon. Other items show their use message. |
 | `O` | Options: Pause game, save game (`GAM.000`–`GAM.002` with editable save name), load game, Wimp Mode / Warrior Mode, use joystick (not yet implemented), Quit. Saves are written to `$XDG_DATA_HOME/bad-blood-engine/saves/` (`~/.local/share/bad-blood-engine/saves/`) or `--save-dir`, falling back to DOS `GAM.00x` files in the game folder. |
 | `G` | Pick up a nearby ground item |
-| `M` | Toggle AdLib OPL2 music on/off (start silent with `--no-sound`; `--dump-audio <dir>` writes WAV samples) |
+| `M` | Toggle music on/off (start silent with `--no-sound`; `--dump-audio <dir>` writes WAV samples) |
+| `Shift+M` | Cycle music device (`AdLib` → `Tandy` → `Roland MT-32` → `General MIDI`) and save the choice |
 | `Shift+S` | Toggle PC speaker sound effects on/off |
 | `F3` | Toggle the debug overlay (layer name, coordinates, collision notices). Off by default. |
 | `N` | Cycle day/night phase (Dawn / Day / Dusk / Night) |
@@ -99,9 +100,39 @@ For example, if `bad-blood-engine-0.1.0-alpha.18-x86_64.AppImage` is in `~/games
 | `F1` | Return to character select |
 | `Esc` | Close the active panel. From character select, return to the title. From the title or the world with no panel open, quit. |
 
+
+### Music devices, MT-32 ROMs, and General MIDI SoundFonts
+
+Four music devices are supported (sound effects always use the original `SND.000` PC speaker driver):
+
+- **`adlib`** (default) — AdLib YM3812 OPL2 (`MDRV.C00`)
+- **`tandy`** — Tandy 1000 3-voice SN76489 PSG (`MDRV.C02`)
+- **`mt32`** — Roland MT-32 / CM-32L (`MDRV.C03` + `*.MID`, via `mt32-rs`, LGPL-2.1-or-later)
+- **`gm`** — General MIDI SoundFont synthesizer (`MDRV.C03` + MT-32→GM translation, via `rustysynth`, MIT)
+
+Choose a device with `--music-device adlib|tandy|mt32|gm` or press `Shift+M` in-game to cycle devices. Selection precedence is:
+
+1. `--music-device` CLI flag
+2. Saved setting in `~/.local/share/bad-blood-engine/settings.ini` (written when cycling with `Shift+M`)
+3. Original DOS `CONFIG.BB` in the game directory (`a` = AdLib, `t` = Tandy, `r` = Roland MT-32)
+4. `adlib` default
+
+**Roland MT-32 ROMs:** Roland's MT-32 / CM-32L ROMs are copyrighted and are never bundled. Supply your own `MT32_CONTROL.ROM` + `MT32_PCM.ROM` (or `CM32L_CONTROL.ROM` + `CM32L_PCM.ROM`, matched case-insensitively including common versioned filenames like `CTRL_MT32_1_07.ROM` / `PCM_MT32.ROM`) in any of these locations (searched in order):
+
+1. `--mt32-roms <dir>`
+2. `BB_MT32_ROMS` environment variable
+3. `roms/` next to the AppImage file (from `$APPIMAGE`)
+4. `roms/` next to the executable
+5. `roms/` inside the game directory
+6. `~/.local/share/bad-blood-engine/roms`
+
+If `mt32` is selected without valid ROMs, the engine falls back cleanly to **General MIDI** when a SoundFont is available, or **AdLib** otherwise.
+
+**General MIDI SoundFont:** The Linux AppImage bundles the freely redistributable Public Domain General MIDI SoundFont `sf_GMbank.sf2` from [Csound](https://github.com/csound/csound/blob/develop/samples/sf_GMbank.sf2) (not committed to git; attribution and license are included in the AppImage). You can override it with your own `.sf2` file via `--soundfont <file>`, `BB_SOUNDFONT`, or by placing a `.sf2` file in a `soundfonts/` folder next to the AppImage, next to the executable, inside the game directory, or in `~/.local/share/bad-blood-engine/soundfonts`.
+
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.18 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.19 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

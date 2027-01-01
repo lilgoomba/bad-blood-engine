@@ -10,13 +10,16 @@ pub mod font;
 pub mod gam;
 pub mod gamedir;
 pub mod gen;
+pub mod gm;
 pub mod lzw;
 pub mod machinery;
 pub mod map;
 pub mod msg;
+pub mod mt32;
 pub mod opl2;
 pub mod palette;
 pub mod shape;
+pub mod sn76489;
 pub mod story;
 pub mod world;
 

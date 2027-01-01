@@ -11,8 +11,11 @@
 //! - **MIDI channel maps (`*.MID`)**: parsed for Roland MT-32 metadata inspection.
 
 use crate::gamedir::GameDir;
+use crate::gm::{GmPlayer, GmSoundFont};
 use crate::lzw;
+use crate::mt32::{Mt32Player, Mt32RomSet};
 use crate::opl2::Opl2Chip;
+use crate::sn76489::Sn76489Chip;
 use crate::{AssetError, Result};
 use std::io::Write;
 use std::path::Path;
@@ -75,6 +78,151 @@ const MDRV_FNUM: [u16; 24] = [
     0x000, 0x147, 0x16e, 0x19a, 0x1b5, 0x1e9, 0x224, 0x266, // flat:    -, Cb, Db, Eb, Fb, Gb, Ab, Bb
 ];
 
+/// Selectable music hardware device.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MusicDevice {
+    Adlib,
+    Tandy,
+    Mt32,
+    Gm,
+}
+
+impl MusicDevice {
+    /// Short lowercase identifier for CLI flags and settings files.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MusicDevice::Adlib => "adlib",
+            MusicDevice::Tandy => "tandy",
+            MusicDevice::Mt32 => "mt32",
+            MusicDevice::Gm => "gm",
+        }
+    }
+
+    /// Human-readable display name for in-game notifications and logs.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            MusicDevice::Adlib => "AdLib",
+            MusicDevice::Tandy => "Tandy",
+            MusicDevice::Mt32 => "Roland MT-32",
+            MusicDevice::Gm => "General MIDI",
+        }
+    }
+
+    /// Cycles to the next supported music device (`AdLib -> Tandy -> MT-32 -> AdLib`).
+    pub fn next(self) -> Self {
+        match self {
+            MusicDevice::Adlib => MusicDevice::Tandy,
+            MusicDevice::Tandy => MusicDevice::Mt32,
+            MusicDevice::Mt32 => MusicDevice::Gm,
+            MusicDevice::Gm => MusicDevice::Adlib,
+        }
+    }
+
+    /// Parses a device name from CLI arguments or a settings file (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "adlib" | "opl2" => Some(MusicDevice::Adlib),
+            "tandy" | "sn76489" => Some(MusicDevice::Tandy),
+            "mt32" | "mt-32" | "roland" | "cm32l" => Some(MusicDevice::Mt32),
+            "gm" | "general-midi" | "generalmidi" | "midi" => Some(MusicDevice::Gm),
+            _ => None,
+        }
+    }
+
+    /// Reads the original DOS `CONFIG.BB` music device byte (offset 1).
+    ///
+    /// `CONFIG.BB` holds a NUL-terminated ASCII string such as `Va388` (AdLib),
+    /// `Vt` (Tandy), or `Vr` (Roland MT-32).
+    pub fn from_config_bb(bytes: &[u8]) -> Option<Self> {
+        let b = *bytes.get(1)?;
+        match b.to_ascii_lowercase() {
+            b'a' => Some(MusicDevice::Adlib),
+            b't' => Some(MusicDevice::Tandy),
+            b'r' => Some(MusicDevice::Mt32),
+            _ => None,
+        }
+    }
+}
+
+/// Resolves the active music device using the engine precedence order:
+/// CLI flag > saved setting > `CONFIG.BB` > AdLib default.
+pub fn resolve_music_device(cli: Option<MusicDevice>, saved: Option<MusicDevice>, config_bb: Option<MusicDevice>) -> MusicDevice {
+    cli.or(saved).or(config_bb).unwrap_or(MusicDevice::Adlib)
+}
+
+/// Per-track instrument-to-MIDI channel/program map loaded from `*.MID` files
+/// (`TITLE.MID`, `INTRO.MID`, `ENDGAME.MID`, `GAME.MID`).
+///
+/// Matches `MDRV.C03` entry point `+0x0c` (`0x23e`): up to 16 instrument slots,
+/// each mapping to a 0-based MIDI channel (`0..15`) and 0-based program (`0..127`,
+/// or `0xFF` for no program change).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiChannelMap {
+    pub slots: [(u8, u8); 16],
+}
+
+impl Default for MidiChannelMap {
+    fn default() -> Self {
+        // MDRV.C03 static defaults: [0x159..0x168] = 1 (MIDI ch 2 = MT-32 Part 1),
+        // [0x169..0x178] = 0 (program 0).
+        Self { slots: [(1, 0); 16] }
+    }
+}
+
+impl MidiChannelMap {
+    /// Parses one `(ch/prog,ch/prog,...)` line from an Origin `*.MID` file.
+    pub fn parse_line(line: &str) -> Option<Self> {
+        let start = line.find('(')?;
+        let end = line[start + 1..].find(')')?;
+        let inner = &line[start + 1..start + 1 + end];
+        let mut map = Self::default();
+        for (slot, part) in inner.split(',').enumerate() {
+            if slot >= 16 {
+                break;
+            }
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let mut it = part.split('/');
+            let ch_1based: u16 = it.next()?.trim().parse().ok()?;
+            let prog_1based: u16 = it.next()?.trim().parse().ok()?;
+            let ch = ch_1based.wrapping_sub(1) as u8;
+            let prog = prog_1based.wrapping_sub(1) as u8;
+            map.slots[slot] = (ch, prog);
+        }
+        Some(map)
+    }
+
+    /// Parses all track lines from a `*.MID` file.
+    pub fn parse_file(bytes: &[u8]) -> Vec<Self> {
+        let text = String::from_utf8_lossy(bytes);
+        text.lines().filter_map(Self::parse_line).collect()
+    }
+}
+
+/// MIDI event emitted by `Mt32Sequencer` (`MDRV.C03`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MidiEvent {
+    NoteOn { ch: u8, note: u8, vel: u8 },
+    NoteOff { ch: u8, note: u8, vel: u8 },
+    ProgramChange { ch: u8, prog: u8 },
+    AllNotesOff,
+}
+
+impl MidiEvent {
+    /// Packs a channel message into the 32-bit short-message word expected by
+    /// `mt32_rs::engine::Engine::play_msg` (status in bits 0..7, data1 in 8..15, data2 in 16..23).
+    pub fn to_short_msg(self) -> u32 {
+        match self {
+            MidiEvent::NoteOn { ch, note, vel } => ((0x90 | (ch & 0x0f)) as u32) | (((note & 0x7f) as u32) << 8) | (((vel & 0x7f) as u32) << 16),
+            MidiEvent::NoteOff { ch, note, vel } => ((0x80 | (ch & 0x0f)) as u32) | (((note & 0x7f) as u32) << 8) | (((vel & 0x7f) as u32) << 16),
+            MidiEvent::ProgramChange { ch, prog } => ((0xC0 | (ch & 0x0f)) as u32) | (((prog & 0x7f) as u32) << 8),
+            MidiEvent::AllNotesOff => 0x0000_7BB0,
+        }
+    }
+}
+
 /// Identifies a specific Bad Blood music track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MusicTrack {
@@ -116,8 +264,10 @@ pub struct AudioAssets {
     pub game_tracks: [Vec<u8>; 3],
     /// Raw `SND.000` bytes (5441 bytes; code/data begins at offset `0x10`).
     pub snd_raw: Vec<u8>,
-    /// Parsed Roland MT-32 channel/patch lines from `*.MID` files (informational).
+    /// Parsed Roland MT-32 channel/patch lines from `*.MID` files.
     pub midi_maps: MidiMaps,
+    /// Music device parsed from `CONFIG.BB`, if present and recognized.
+    pub config_device: Option<MusicDevice>,
 }
 
 /// Parsed `*.MID` text lines (Roland MT-32 channel/program maps).
@@ -199,10 +349,23 @@ impl AudioAssets {
             game: dir.read_file("GAME.MID").map(|b| parse_mid_lines(&b)).unwrap_or_default(),
         };
 
-        Ok(Self { title_tracks, intro_tracks, ending_tracks, game_tracks: [mus0, mus1, mus2], snd_raw, midi_maps })
+        let config_device = dir.read_file("CONFIG.BB").ok().and_then(|b| MusicDevice::from_config_bb(&b));
+        Ok(Self { title_tracks, intro_tracks, ending_tracks, game_tracks: [mus0, mus1, mus2], snd_raw, midi_maps, config_device })
     }
 
-    /// Returns the raw `MDRV` bytecode slice for `track`, if valid.
+    /// Returns the parsed `*.MID` channel/program map for `track`, if present.
+    pub fn track_midi_map(&self, track: MusicTrack) -> Option<MidiChannelMap> {
+        let line = match track {
+            MusicTrack::Title(i) => self.midi_maps.title.get(i),
+            MusicTrack::Intro(i) => self.midi_maps.intro.get(i),
+            MusicTrack::Ending(i) => self.midi_maps.endgame.get(i),
+            MusicTrack::Overworld => self.midi_maps.game.first(),
+            MusicTrack::Crater => self.midi_maps.game.get(1),
+            MusicTrack::Underground => self.midi_maps.game.get(2),
+        }?;
+        MidiChannelMap::parse_line(line)
+    }
+
     pub fn track_bytes(&self, track: MusicTrack) -> Option<&[u8]> {
         match track {
             MusicTrack::Title(i) => self.title_tracks.get(i).map(Vec::as_slice),
@@ -840,27 +1003,831 @@ impl SndDriver {
     }
 }
 
-/// Combined AdLib OPL2 music + PC speaker SFX mixer.
+/// 24-entry SN76489 base period table from `MDRV.C02` at `0x01c7`.
+const MDRV_C02_PERIODS: [u16; 24] = [
+    0x0000, 0x06a9, 0x05f1, 0x054f, 0x04fc, 0x0473, 0x03f9, 0x038c, // natural
+    0x0000, 0x0654, 0x05a6, 0x050b, 0x04bd, 0x043a, 0x03c6, 0x035f, // sharp
+    0x0000, 0x0704, 0x0643, 0x0597, 0x0540, 0x04af, 0x042e, 0x03bb, // flat
+];
+
+/// Sub-block call/repeat stack frame shared by `TandySequencer` and `Mt32Sequencer`.
+#[derive(Copy, Clone, Debug)]
+struct CallFrame {
+    return_pos: usize,
+    target_pos: usize,
+    remaining: u16,
+}
+
+/// Envelope phase for `TandySequencer` (`MDRV.C02` `[bx+0x166]`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TandyEnvPhase {
+    Off,
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+}
+
+/// Port of Origin's `MDRV.C02` Tandy 3-voice SN76489 music sequencer (`59.1739 Hz`).
 #[derive(Clone, Debug)]
+pub struct TandySequencer {
+    psg: Sn76489Chip,
+    song: Vec<u8>,
+    playing: bool,
+    cur_pos: usize,
+    loop_pos: usize,
+    delay: u8,
+    stack: Vec<CallFrame>,
+    inst_offs: [Option<usize>; 64],
+    /// Current 10-bit period + bit `0x2000` key-on flag (`[bx+0xd6]`).
+    chan_period: [u16; 9],
+    /// Carrier attenuation `0..=63` (`[bx+0xf1]`).
+    chan_vol: [u8; 9],
+    /// Signed pitch slide (`[bx+0x16f]`).
+    chan_slide: [i8; 9],
+    vib_period: [u8; 9],
+    vib_depth: [u8; 9],
+    vib_pos: [i8; 9],
+    vib_dir: [u8; 9],
+    fade_dir: [i8; 9],
+    fade_reload: [u8; 9],
+    fade_cnt: [u8; 9],
+    /// Software ADSR envelope state derived from OPL2 carrier bytes `+7/+8`.
+    env_level: [i16; 9],
+    env_attack: [i16; 9],
+    env_decay: [i16; 9],
+    env_sustain: [i16; 9],
+    env_release: [i16; 9],
+    env_phase: [TandyEnvPhase; 9],
+    sample_rate: f64,
+    tick_accum: f64,
+}
+
+impl TandySequencer {
+    pub fn new(sample_rate: u32) -> Self {
+        let mut s = Self {
+            psg: Sn76489Chip::new(sample_rate),
+            song: Vec::new(),
+            playing: false,
+            cur_pos: 0,
+            loop_pos: 0,
+            delay: 0,
+            stack: Vec::with_capacity(16),
+            inst_offs: [None; 64],
+            chan_period: [0; 9],
+            chan_vol: [0; 9],
+            chan_slide: [0; 9],
+            vib_period: [0; 9],
+            vib_depth: [0; 9],
+            vib_pos: [0; 9],
+            vib_dir: [0; 9],
+            fade_dir: [0; 9],
+            fade_reload: [0; 9],
+            fade_cnt: [0; 9],
+            env_level: [0; 9],
+            env_attack: [0; 9],
+            env_decay: [0; 9],
+            env_sustain: [0; 9],
+            env_release: [0; 9],
+            env_phase: [TandyEnvPhase::Off; 9],
+            sample_rate: sample_rate.max(8000) as f64,
+            tick_accum: 0.0,
+        };
+        s.silence_psg();
+        s
+    }
+
+    fn silence_psg(&mut self) {
+        self.psg.reset();
+        for ch in 0..3 {
+            self.write_vol(ch, 0x3f);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+        self.song.clear();
+        self.stack.clear();
+        self.silence_psg();
+    }
+
+    pub fn start_song(&mut self, bytes: &[u8]) {
+        self.silence_psg();
+        self.song = bytes.to_vec();
+        self.playing = !self.song.is_empty();
+        self.cur_pos = 0;
+        self.loop_pos = 0;
+        self.delay = 0;
+        self.stack.clear();
+        self.inst_offs = [None; 64];
+        self.chan_period = [0; 9];
+        self.chan_vol = [0; 9];
+        self.chan_slide = [0; 9];
+        self.vib_period = [0; 9];
+        self.vib_depth = [0; 9];
+        self.vib_pos = [0; 9];
+        self.vib_dir = [0; 9];
+        self.fade_dir = [0; 9];
+        self.fade_reload = [0; 9];
+        self.fade_cnt = [0; 9];
+        self.env_level = [0; 9];
+        self.env_attack = [0; 9];
+        self.env_decay = [0; 9];
+        self.env_sustain = [0; 9];
+        self.env_release = [0; 9];
+        self.env_phase = [TandyEnvPhase::Off; 9];
+        self.tick_accum = self.sample_rate / MDRV_TICK_HZ;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Exact port of `MDRV.C02` `0x294`: computes 4-bit SN76489 attenuation from
+    /// carrier attenuation (`vol`) and current software ADSR `env_level`.
+    #[inline]
+    fn write_vol(&mut self, ch: usize, vol: u8) {
+        if ch >= 3 {
+            return;
+        }
+        let al = (vol ^ 0x3f) as u16;
+        let env = self.env_level[ch].max(0) as u16;
+        let prod = al.wrapping_mul(env);
+        let ah = ((prod >> 8) as u8).wrapping_add(4) >> 3;
+        let atten = (ah ^ 0x0f) & 0x0f;
+        let cmd = ((ch as u8) << 5) | 0x90 | atten;
+        self.psg.write(cmd);
+    }
+
+    /// Exact port of `MDRV.C02` `0x2ba`: writes 10-bit period to SN76489.
+    #[inline]
+    fn write_period(&mut self, ch: usize, period: u16) {
+        if ch >= 3 {
+            return;
+        }
+        let lo = ((ch as u8) << 5) | 0x80 | ((period & 0x0f) as u8);
+        let hi = ((period >> 4) & 0x3f) as u8;
+        self.psg.write(lo);
+        self.psg.write(hi);
+    }
+
+    /// Exact port of `MDRV.C02` `0x336`: decodes MDRV note byte to 10-bit SN76489 period.
+    #[inline]
+    fn decode_note(n: u8) -> u16 {
+        let idx = (n & 0x1f) as usize;
+        let oct = n >> 5;
+        let base = MDRV_C02_PERIODS.get(idx).copied().unwrap_or(0);
+        let shift = oct.wrapping_sub(2);
+        let mut p = if shift >= 16 { 0 } else { base >> shift };
+        while p > 0x03ff {
+            p >>= 1;
+        }
+        p
+    }
+
+    /// Exact port of `MDRV.C02` `0x2d6`: extracts software ADSR rates from OPL2
+    /// instrument bytes `+7` (carrier AR/DR) and `+8` (carrier SL/RR).
+    fn load_instrument(&mut self, ch: usize, off: usize) {
+        if ch >= 9 || off + 9 > self.song.len() {
+            return;
+        }
+        let b7 = self.song[off + 7];
+        let b8 = self.song[off + 8];
+        let dr = (b7 & 0x0f).min(10);
+        self.env_decay[ch] = ((1u16 << dr) >> 1) as i16;
+        let ar = (b7 >> 4).min(8);
+        self.env_attack[ch] = (2u16 << ar) as i16;
+        let sl = ((b8 & 0xf0) as u16) << 1;
+        self.env_sustain[ch] = 0x1e0u16.wrapping_sub(sl) as i16;
+        let rr = (b8 & 0x0f).min(10);
+        self.env_release[ch] = ((1u16 << rr) >> 1) as i16;
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.song.get(self.cur_pos)?;
+        self.cur_pos += 1;
+        Some(b)
+    }
+
+    fn read_u16(&mut self) -> Option<u16> {
+        let lo = self.read_u8()?;
+        let hi = self.read_u8()?;
+        Some(u16::from_le_bytes([lo, hi]))
+    }
+
+    /// Executes one `MDRV.C02` sequencer tick (`0x373..0x6ce`).
+    pub fn tick(&mut self) {
+        if !self.playing || self.song.is_empty() {
+            return;
+        }
+
+        let mut parse_opcodes = true;
+        if self.delay != 0 {
+            self.delay -= 1;
+            if self.delay != 0 {
+                parse_opcodes = false;
+            }
+        }
+
+        if parse_opcodes {
+            for _ in 0..512 {
+                let Some(cmd) = self.read_u8() else {
+                    self.cur_pos = self.loop_pos;
+                    break;
+                };
+                let op = cmd >> 4;
+                let lo = (cmd & 0x0f) as usize;
+
+                match op {
+                    0x0 => {
+                        let Some(note) = self.read_u8() else { break };
+                        let p = Self::decode_note(note);
+                        if lo < 3 {
+                            self.chan_period[lo] = p;
+                            self.write_period(lo, p);
+                            self.env_phase[lo] = TandyEnvPhase::Release;
+                        }
+                    }
+                    0x1 => {
+                        if lo < 9 {
+                            self.vib_dir[lo] = 0;
+                            self.vib_pos[lo] = 0;
+                        }
+                        let Some(note) = self.read_u8() else { break };
+                        let p = Self::decode_note(note);
+                        if lo < 3 {
+                            self.write_period(lo, p);
+                            let p_on = p | 0x2000;
+                            self.chan_period[lo] = p_on;
+                            self.write_period(lo, p_on);
+                            self.env_phase[lo] = TandyEnvPhase::Attack;
+                        }
+                    }
+                    0x2 => {
+                        let Some(note) = self.read_u8() else { break };
+                        let p = Self::decode_note(note) | 0x2000;
+                        if lo < 3 {
+                            self.chan_period[lo] = p;
+                            self.write_period(lo, p);
+                            self.env_phase[lo] = TandyEnvPhase::Attack;
+                        }
+                    }
+                    0x3 => {
+                        let Some(vol) = self.read_u8() else { break };
+                        if lo < 9 {
+                            self.fade_dir[lo] = 0;
+                            self.chan_vol[lo] = vol;
+                            self.write_vol(lo, vol);
+                        }
+                    }
+                    0x4 => {
+                        let _ = self.read_u8();
+                    }
+                    0x5 => {
+                        let Some(slide) = self.read_u8() else { break };
+                        if lo < 9 {
+                            self.chan_slide[lo] = slide as i8;
+                        }
+                    }
+                    0x6 => {
+                        let Some(pv) = self.read_u8() else { break };
+                        if lo < 9 {
+                            self.vib_period[lo] = pv >> 4;
+                            self.vib_depth[lo] = pv & 0x0f;
+                        }
+                    }
+                    0x7 => {
+                        let Some(inst) = self.read_u8() else { break };
+                        if lo < 9 {
+                            if let Some(off) = self.inst_offs.get(inst as usize).copied().flatten() {
+                                self.load_instrument(lo, off);
+                            }
+                        }
+                    }
+                    0x8 => match lo {
+                        1 => {
+                            let Some(cnt) = self.read_u8() else { break };
+                            let Some(target) = self.read_u16() else { break };
+                            if self.stack.len() < 16 {
+                                let return_pos = self.cur_pos;
+                                self.stack.push(CallFrame { return_pos, target_pos: target as usize, remaining: cnt as u16 });
+                                self.cur_pos = target as usize;
+                            }
+                        }
+                        2 => {
+                            let Some(d) = self.read_u8() else { break };
+                            self.delay = d;
+                            break;
+                        }
+                        3 => {
+                            let Some(id) = self.read_u8() else { break };
+                            if (id as usize) < self.inst_offs.len() {
+                                self.inst_offs[id as usize] = Some(self.cur_pos);
+                            }
+                            self.cur_pos = (self.cur_pos + 11).min(self.song.len());
+                        }
+                        5 | 6 => {
+                            let Some(cr) = self.read_u8() else { break };
+                            let ch = (cr >> 4) as usize;
+                            let rate = (cr & 0x0f) + 1;
+                            if ch < 9 {
+                                self.fade_dir[ch] = if lo == 5 { 1 } else { -1 };
+                                self.fade_reload[ch] = rate;
+                                self.fade_cnt[ch] = rate;
+                            }
+                        }
+                        _ => {}
+                    },
+                    0xE => {
+                        self.loop_pos = self.cur_pos;
+                    }
+                    0xF => {
+                        if let Some(top) = self.stack.last_mut() {
+                            top.remaining = top.remaining.wrapping_sub(1);
+                            if top.remaining == 0 {
+                                let ret = top.return_pos;
+                                self.stack.pop();
+                                self.cur_pos = ret;
+                            } else {
+                                self.cur_pos = top.target_pos;
+                            }
+                        } else {
+                            self.cur_pos = self.loop_pos;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Per-tick update on tone channels 2, 1, 0 (MDRV.C02 0x598..0x6ce)
+        for ch in (0..3).rev() {
+            if self.chan_slide[ch] != 0 {
+                let delta = (self.chan_slide[ch] as i16) >> 1;
+                let p = self.chan_period[ch].wrapping_add(delta as u16);
+                self.chan_period[ch] = p;
+                self.write_period(ch, p);
+            } else if self.vib_depth[ch] != 0 && (self.chan_period[ch] & 0x2000) != 0 {
+                let mut pos = self.vib_pos[ch];
+                let period = self.vib_period[ch] as i8;
+                if pos >= period {
+                    self.vib_dir[ch] = 1;
+                } else if pos <= 0 {
+                    self.vib_dir[ch] = 0;
+                }
+                if self.vib_dir[ch] != 0 {
+                    pos = pos.wrapping_sub(2);
+                }
+                pos = pos.wrapping_add(1);
+                self.vib_pos[ch] = pos;
+                let half = ((self.vib_period[ch] as u16) >> 1) as i16;
+                let diff = (pos as i16).wrapping_sub(half);
+                let prod = (diff as i8 as i16).wrapping_mul(self.vib_depth[ch] as i8 as i16) as u16;
+                let vib_p = self.chan_period[ch].wrapping_add(prod >> 1);
+                self.write_period(ch, vib_p);
+            }
+
+            if self.fade_dir[ch] != 0 {
+                self.fade_cnt[ch] = self.fade_cnt[ch].wrapping_sub(1);
+                if self.fade_cnt[ch] == 0 {
+                    self.fade_cnt[ch] = self.fade_reload[ch];
+                    let nv = (self.chan_vol[ch] as i16) + (self.fade_dir[ch] as i16);
+                    let clamped = if nv > 0x3f {
+                        self.fade_dir[ch] = 0;
+                        0x3f
+                    } else if nv < 0 {
+                        self.fade_dir[ch] = 0;
+                        0
+                    } else {
+                        nv as u8
+                    };
+                    self.chan_vol[ch] = clamped;
+                    self.write_vol(ch, clamped);
+                }
+            }
+
+            match self.env_phase[ch] {
+                TandyEnvPhase::Attack => {
+                    let lv = self.env_level[ch].saturating_add(self.env_attack[ch]);
+                    if lv > 0x1e0 {
+                        self.env_level[ch] = 0x1e0;
+                        self.env_phase[ch] = TandyEnvPhase::Decay;
+                    } else {
+                        self.env_level[ch] = lv;
+                    }
+                    self.write_vol(ch, self.chan_vol[ch]);
+                }
+                TandyEnvPhase::Decay => {
+                    let lv = self.env_level[ch].saturating_sub(self.env_decay[ch]);
+                    if lv < self.env_sustain[ch] {
+                        self.env_level[ch] = self.env_sustain[ch];
+                        self.env_phase[ch] = TandyEnvPhase::Sustain;
+                    } else {
+                        self.env_level[ch] = lv;
+                    }
+                    self.write_vol(ch, self.chan_vol[ch]);
+                }
+                TandyEnvPhase::Release => {
+                    let lv = self.env_level[ch].saturating_sub(self.env_release[ch]);
+                    if lv < 0 {
+                        self.env_level[ch] = 0;
+                        self.env_phase[ch] = TandyEnvPhase::Off;
+                    } else {
+                        self.env_level[ch] = lv;
+                    }
+                    self.write_vol(ch, self.chan_vol[ch]);
+                }
+                TandyEnvPhase::Sustain | TandyEnvPhase::Off => {}
+            }
+        }
+    }
+
+    /// Generates one `f32` sample at `sample_rate`.
+    pub fn next_sample_f32(&mut self) -> f32 {
+        if !self.playing {
+            return 0.0;
+        }
+        let samples_per_tick = self.sample_rate / MDRV_TICK_HZ;
+        self.tick_accum += 1.0;
+        while self.tick_accum >= samples_per_tick {
+            self.tick_accum -= samples_per_tick;
+            self.tick();
+        }
+        self.psg.next_sample() as f32 / 32_768.0
+    }
+
+    /// Renders mono 16-bit PCM samples into `out`.
+    pub fn render_i16(&mut self, out: &mut [i16]) {
+        for s in out.iter_mut() {
+            let v = (self.next_sample_f32() * 32_767.0).clamp(-32_768.0, 32_767.0);
+            *s = v as i16;
+        }
+    }
+}
+
+/// 24-entry MIDI note offset table from `MDRV.C03` at `0x0189`.
+const MDRV_C03_NOTES: [u8; 24] = [
+    0, 12, 14, 16, 17, 19, 21, 23, // natural (C..B)
+    0, 13, 15, 17, 18, 20, 22, 24, // sharp
+    0, 11, 13, 15, 16, 18, 20, 22, // flat
+];
+
+/// Port of Origin's `MDRV.C03` Roland MT-32 / MPU-401 MIDI sequencer (`59.1739 Hz`).
+///
+/// Pure MIDI event generator; requires no ROMs to run or test.
+#[derive(Clone, Debug)]
+pub struct Mt32Sequencer {
+    song: Vec<u8>,
+    playing: bool,
+    cur_pos: usize,
+    loop_pos: usize,
+    delay: u8,
+    stack: Vec<CallFrame>,
+    /// Instrument slot -> (0-based MIDI channel, 0-based program).
+    slot_map: [(u8, u8); 16],
+    /// Current 0-based MIDI channel per song channel `0..9` (`[bx+0x149]`).
+    chan_midi_ch: [u8; 9],
+    /// Active sounding MIDI note per song channel (`0xFF` = none, `[bx+0x120]`).
+    active_note: [u8; 9],
+    /// Deferred Note On queued for the start of the next tick (`0` = none, `[bx+0x130]`).
+    pending_note: [u8; 9],
+    /// MIDI velocity `0..=127` per song channel (`[bx+0x140]`, default `0x7f`).
+    chan_vel: [u8; 9],
+}
+
+impl Default for Mt32Sequencer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mt32Sequencer {
+    pub fn new() -> Self {
+        Self {
+            song: Vec::new(),
+            playing: false,
+            cur_pos: 0,
+            loop_pos: 0,
+            delay: 0,
+            stack: Vec::with_capacity(16),
+            slot_map: MidiChannelMap::default().slots,
+            chan_midi_ch: [1; 9],
+            active_note: [0xff; 9],
+            pending_note: [0; 9],
+            chan_vel: [0x7f; 9],
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Silences all channels (`MDRV.C03` `0x36d`).
+    pub fn stop(&mut self, out: &mut Vec<MidiEvent>) {
+        self.playing = false;
+        self.song.clear();
+        self.stack.clear();
+        self.pending_note = [0; 9];
+        self.active_note = [0xff; 9];
+        out.push(MidiEvent::AllNotesOff);
+    }
+
+    /// Starts playing an `MDRV` bytecode stream with an optional `*.MID` channel map.
+    pub fn start_song(&mut self, bytes: &[u8], map: Option<&MidiChannelMap>) {
+        self.song = bytes.to_vec();
+        self.playing = !self.song.is_empty();
+        self.cur_pos = 0;
+        self.loop_pos = 0;
+        self.delay = 0;
+        self.stack.clear();
+        self.slot_map = map.cloned().unwrap_or_default().slots;
+        self.chan_midi_ch = [1; 9];
+        self.active_note = [0xff; 9];
+        self.pending_note = [0; 9];
+        self.chan_vel = [0x7f; 9];
+    }
+
+    /// Exact port of `MDRV.C03` `0x342`: decodes MDRV note byte to MIDI note number.
+    #[inline]
+    pub fn decode_note(n: u8) -> u8 {
+        let idx = (n & 0x1f) as usize;
+        let base = MDRV_C03_NOTES.get(idx).copied().unwrap_or(0);
+        let oct = (n >> 5) & 0x07;
+        base.wrapping_add(oct.wrapping_mul(12))
+    }
+
+    /// Exact port of `MDRV.C03` `0x28c`: converts OPL2 attenuation `0..63` to MIDI velocity.
+    #[inline]
+    fn decode_vel(vol: u8) -> u8 {
+        let inv = (!vol) & 0x3f;
+        ((inv >> 1).wrapping_add(inv)) & 0x7f
+    }
+
+    fn send_note_off(&mut self, ch: usize, out: &mut Vec<MidiEvent>) {
+        if (self.active_note[ch] & 0x80) == 0 {
+            let note = self.active_note[ch] & 0x7f;
+            let vel = self.chan_vel[ch] & 0x7f;
+            let midi_ch = self.chan_midi_ch[ch] & 0x0f;
+            self.active_note[ch] = 0xff;
+            self.pending_note[ch] = 0;
+            out.push(MidiEvent::NoteOff { ch: midi_ch, note, vel });
+        }
+    }
+
+    /// Exact port of `MDRV.C03` `0x29f`.
+    fn handle_note(&mut self, ch: usize, note_with_flag: u16, out: &mut Vec<MidiEvent>) {
+        if (note_with_flag & 0x2000) != 0 {
+            if (self.active_note[ch] & 0x80) == 0 {
+                self.send_note_off(ch, out);
+            }
+            self.pending_note[ch] = (note_with_flag & 0x7f) as u8;
+        } else {
+            self.send_note_off(ch, out);
+        }
+    }
+
+    /// Exact port of `MDRV.C03` `0x2f9`: switches song channel to the slot's MIDI channel & program.
+    fn load_instrument(&mut self, ch: usize, slot: usize, out: &mut Vec<MidiEvent>) {
+        let (midi_ch, prog) = self.slot_map[slot & 0x0f];
+        if self.chan_midi_ch[ch] != midi_ch && (self.active_note[ch] & 0x80) == 0 {
+            self.send_note_off(ch, out);
+        }
+        self.chan_midi_ch[ch] = midi_ch;
+        if prog != 0xff {
+            out.push(MidiEvent::ProgramChange { ch: midi_ch & 0x0f, prog: prog & 0x7f });
+        }
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.song.get(self.cur_pos)?;
+        self.cur_pos += 1;
+        Some(b)
+    }
+
+    fn read_u16(&mut self) -> Option<u16> {
+        let lo = self.read_u8()?;
+        let hi = self.read_u8()?;
+        Some(u16::from_le_bytes([lo, hi]))
+    }
+
+    /// Executes one `MDRV.C03` sequencer tick (`0x38b..0x5a7`), appending any MIDI events to `out`.
+    pub fn tick(&mut self, out: &mut Vec<MidiEvent>) {
+        if !self.playing || self.song.is_empty() {
+            return;
+        }
+
+        // Flush deferred Note Ons queued on the previous tick (0x3be..0x3fe)
+        for ch in 0..9 {
+            if self.pending_note[ch] != 0 {
+                let note = self.pending_note[ch] & 0x7f;
+                self.pending_note[ch] = 0;
+                self.active_note[ch] = note;
+                let midi_ch = self.chan_midi_ch[ch] & 0x0f;
+                let vel = self.chan_vel[ch] & 0x7f;
+                out.push(MidiEvent::NoteOn { ch: midi_ch, note, vel });
+            }
+        }
+
+        if self.delay != 0 {
+            self.delay -= 1;
+            if self.delay != 0 {
+                return;
+            }
+        }
+
+        for _ in 0..512 {
+            let Some(cmd) = self.read_u8() else {
+                self.cur_pos = self.loop_pos;
+                break;
+            };
+            let op = cmd >> 4;
+            let lo = (cmd & 0x0f) as usize;
+
+            match op {
+                0x0 => {
+                    let Some(note) = self.read_u8() else { break };
+                    if lo < 9 {
+                        let m = Self::decode_note(note) as u16;
+                        self.handle_note(lo, m, out);
+                    }
+                }
+                0x1 => {
+                    let Some(note) = self.read_u8() else { break };
+                    if lo < 9 {
+                        let m = Self::decode_note(note) as u16;
+                        self.handle_note(lo, m, out);
+                        self.handle_note(lo, m | 0x2000, out);
+                    }
+                }
+                0x2 => {
+                    let Some(note) = self.read_u8() else { break };
+                    if lo < 9 {
+                        let m = Self::decode_note(note) as u16;
+                        self.handle_note(lo, m | 0x2000, out);
+                    }
+                }
+                0x3 => {
+                    let Some(vol) = self.read_u8() else { break };
+                    if lo < 9 {
+                        self.chan_vel[lo] = Self::decode_vel(vol);
+                    }
+                }
+                0x4 | 0x5 | 0x6 => {
+                    let _ = self.read_u8();
+                }
+                0x7 => {
+                    let Some(slot) = self.read_u8() else { break };
+                    if lo < 9 {
+                        self.load_instrument(lo, slot as usize, out);
+                    }
+                }
+                0x8 => match lo {
+                    1 => {
+                        let Some(cnt) = self.read_u8() else { break };
+                        let Some(target) = self.read_u16() else { break };
+                        if self.stack.len() < 16 {
+                            let return_pos = self.cur_pos;
+                            self.stack.push(CallFrame { return_pos, target_pos: target as usize, remaining: cnt as u16 });
+                            self.cur_pos = target as usize;
+                        }
+                    }
+                    2 => {
+                        let Some(d) = self.read_u8() else { break };
+                        self.delay = d;
+                        break;
+                    }
+                    3 => {
+                        let _ = self.read_u8();
+                        self.cur_pos = (self.cur_pos + 11).min(self.song.len());
+                    }
+                    5 | 6 => {
+                        let _ = self.read_u8();
+                    }
+                    _ => {}
+                },
+                0xE => {
+                    self.loop_pos = self.cur_pos;
+                }
+                0xF => {
+                    if let Some(top) = self.stack.last_mut() {
+                        top.remaining = top.remaining.wrapping_sub(1);
+                        if top.remaining == 0 {
+                            let ret = top.return_pos;
+                            self.stack.pop();
+                            self.cur_pos = ret;
+                        } else {
+                            self.cur_pos = top.target_pos;
+                        }
+                    } else {
+                        self.cur_pos = self.loop_pos;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Active music backend inside `AudioMixer`.
+pub enum MusicPlayer {
+    Adlib(MdrvSequencer),
+    Tandy(TandySequencer),
+    Mt32(Box<Mt32Player>),
+    Gm(Box<GmPlayer>),
+}
+
+impl MusicPlayer {
+    pub fn new_adlib(sample_rate: u32) -> Self {
+        Self::Adlib(MdrvSequencer::new(sample_rate))
+    }
+
+    pub fn new_tandy(sample_rate: u32) -> Self {
+        Self::Tandy(TandySequencer::new(sample_rate))
+    }
+
+    pub fn new_mt32(roms: &Mt32RomSet, sample_rate: u32) -> std::result::Result<Self, String> {
+        Ok(Self::Mt32(Box::new(Mt32Player::new(roms, sample_rate)?)))
+    }
+
+    pub fn new_gm(sf: &GmSoundFont, sample_rate: u32) -> std::result::Result<Self, String> {
+        Ok(Self::Gm(Box::new(GmPlayer::new(sf, sample_rate)?)))
+    }
+
+    pub fn device(&self) -> MusicDevice {
+        match self {
+            MusicPlayer::Adlib(_) => MusicDevice::Adlib,
+            MusicPlayer::Tandy(_) => MusicDevice::Tandy,
+            MusicPlayer::Mt32(_) => MusicDevice::Mt32,
+            MusicPlayer::Gm(_) => MusicDevice::Gm,
+        }
+    }
+
+    pub fn start_song(&mut self, bytes: &[u8], midi_map: Option<&MidiChannelMap>) {
+        match self {
+            MusicPlayer::Adlib(s) => s.start_song(bytes),
+            MusicPlayer::Tandy(s) => s.start_song(bytes),
+            MusicPlayer::Mt32(s) => s.start_song(bytes, midi_map),
+            MusicPlayer::Gm(s) => s.start_song(bytes, midi_map),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        match self {
+            MusicPlayer::Adlib(s) => s.stop(),
+            MusicPlayer::Tandy(s) => s.stop(),
+            MusicPlayer::Mt32(s) => s.stop(),
+            MusicPlayer::Gm(s) => s.stop(),
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        match self {
+            MusicPlayer::Adlib(s) => s.is_playing(),
+            MusicPlayer::Tandy(s) => s.is_playing(),
+            MusicPlayer::Mt32(s) => s.is_playing(),
+            MusicPlayer::Gm(s) => s.is_playing(),
+        }
+    }
+
+    pub fn render_i16(&mut self, out: &mut [i16]) {
+        match self {
+            MusicPlayer::Adlib(s) => s.render_i16(out),
+            MusicPlayer::Tandy(s) => s.render_i16(out),
+            MusicPlayer::Mt32(s) => s.render_i16(out),
+            MusicPlayer::Gm(s) => s.render_i16(out),
+        }
+    }
+}
+
+/// Combined music (AdLib / Tandy / MT-32) + PC speaker SFX mixer.
 pub struct AudioMixer {
-    pub music: MdrvSequencer,
+    pub music: MusicPlayer,
     pub sfx: SndDriver,
     pub music_enabled: bool,
     pub sfx_enabled: bool,
     pub music_volume: f32,
     pub sfx_volume: f32,
+    music_scratch: Vec<i16>,
 }
 
 impl AudioMixer {
     pub fn new(snd_raw: &[u8], sample_rate: u32) -> Self {
-        Self { music: MdrvSequencer::new(sample_rate), sfx: SndDriver::new(snd_raw, sample_rate), music_enabled: true, sfx_enabled: true, music_volume: 1.0, sfx_volume: 0.75 }
+        Self::with_player(MusicPlayer::new_adlib(sample_rate), snd_raw, sample_rate)
+    }
+
+    pub fn with_player(music: MusicPlayer, snd_raw: &[u8], sample_rate: u32) -> Self {
+        Self { music, sfx: SndDriver::new(snd_raw, sample_rate), music_enabled: true, sfx_enabled: true, music_volume: 1.0, sfx_volume: 0.75, music_scratch: Vec::new() }
     }
 
     pub fn render_i16(&mut self, out: &mut [i16]) {
-        for s in out.iter_mut() {
-            let m = if self.music_enabled { self.music.next_sample_f32() * self.music_volume } else { 0.0 };
+        if self.music_enabled {
+            self.music_scratch.resize(out.len(), 0);
+            self.music.render_i16(&mut self.music_scratch);
+        }
+        for (i, s) in out.iter_mut().enumerate() {
+            let m = if self.music_enabled { (self.music_scratch[i] as f32 / 32_768.0) * self.music_volume } else { 0.0 };
             let e = if self.sfx_enabled { self.sfx.next_sample_f32() * self.sfx_volume } else { 0.0 };
-            let mixed = ((m + e) * 32767.0).clamp(-32768.0, 32767.0);
+            let mixed = ((m + e) * 32_767.0).clamp(-32_768.0, 32_767.0);
             *s = mixed as i16;
         }
     }
@@ -938,5 +1905,54 @@ mod tests {
         seq.render_i16(&mut buf);
         let peak = buf.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(peak > 1000, "MDRV sequencer should render audible audio, got peak={peak}");
+    }
+
+    #[test]
+    fn tandy_sequencer_deterministic_and_non_silent() {
+        let song: Vec<u8> = vec![0x83, 0x00, 0x01, 0x10, 0xf0, 0x77, 0x00, 0x21, 0x00, 0xf0, 0x07, 0x00, 0x00, 0x70, 0x00, 0xE0, 0x10, 0x86, 0x82, 0x08, 0xF0];
+        let mut a = TandySequencer::new(AUDIO_SAMPLE_RATE);
+        let mut b = TandySequencer::new(AUDIO_SAMPLE_RATE);
+        a.start_song(&song);
+        b.start_song(&song);
+        let mut buf_a = vec![0i16; 8820];
+        let mut buf_b = vec![0i16; 8820];
+        a.render_i16(&mut buf_a);
+        b.render_i16(&mut buf_b);
+        assert_eq!(buf_a, buf_b, "Tandy rendering must be deterministic");
+        let peak = buf_a.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 1000, "Tandy sequencer should render audible audio, got peak={peak}");
+    }
+
+    #[test]
+    fn mt32_sequencer_emits_expected_midi_stream() {
+        let map = MidiChannelMap::parse_line("(2/4,3/104,10/1)").unwrap();
+        assert_eq!(map.slots[0], (1, 3));
+        assert_eq!(map.slots[1], (2, 103));
+        assert_eq!(map.slots[2], (9, 0));
+
+        // ch0 = slot 0 (MIDI ch 1, prog 3), vol = 0 (max), note on C4 (oct 4, idx 1), delay 2, note off
+        let song: Vec<u8> = vec![0x70, 0x00, 0x30, 0x00, 0x10, 0x81, 0x82, 0x02, 0x00, 0x81, 0x82, 0x02];
+        let mut seq = Mt32Sequencer::new();
+        seq.start_song(&song, Some(&map));
+        let mut evs = Vec::new();
+        for _ in 0..6 {
+            seq.tick(&mut evs);
+        }
+        assert!(evs.contains(&MidiEvent::ProgramChange { ch: 1, prog: 3 }), "expected ProgramChange, got {evs:?}");
+        assert!(evs.contains(&MidiEvent::NoteOn { ch: 1, note: 60, vel: 94 }), "expected NoteOn C4, got {evs:?}");
+        assert!(evs.contains(&MidiEvent::NoteOff { ch: 1, note: 60, vel: 94 }), "expected NoteOff C4, got {evs:?}");
+    }
+
+    #[test]
+    fn device_selection_precedence_and_config_bb() {
+        assert_eq!(MusicDevice::from_config_bb(b"Va388 "), Some(MusicDevice::Adlib));
+        assert_eq!(MusicDevice::from_config_bb(b"Vt "), Some(MusicDevice::Tandy));
+        assert_eq!(MusicDevice::from_config_bb(b"Vr "), Some(MusicDevice::Mt32));
+        assert_eq!(MusicDevice::from_config_bb(b"Vc220 "), None);
+
+        assert_eq!(resolve_music_device(Some(MusicDevice::Mt32), Some(MusicDevice::Tandy), Some(MusicDevice::Adlib)), MusicDevice::Mt32);
+        assert_eq!(resolve_music_device(None, Some(MusicDevice::Tandy), Some(MusicDevice::Mt32)), MusicDevice::Tandy);
+        assert_eq!(resolve_music_device(None, None, Some(MusicDevice::Mt32)), MusicDevice::Mt32);
+        assert_eq!(resolve_music_device(None, None, None), MusicDevice::Adlib);
     }
 }

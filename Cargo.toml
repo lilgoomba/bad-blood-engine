@@ -3,11 +3,11 @@ resolver = "2"
 members = ["crates/bb-assets", "crates/bbview", "crates/bb"]
 
 [workspace.package]
-version = "0.1.0-alpha.18"
+version = "0.1.0-alpha.19"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/lilgoomba/bad-blood-engine"
-rust-version = "1.75"
+rust-version = "1.93"
 
 [workspace.lints.clippy]
 needless_range_loop = "allow"
