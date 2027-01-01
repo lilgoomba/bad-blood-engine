@@ -183,3 +183,23 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - `GAME.EXE` `DS:0x33f5`: save-name input prompt (`"Save Name: "`, up to 12 characters stored at `GAM+0..16`).
 - `GAME.EXE` `DS:0x07e2`: empty-slot placeholder (`"..."`).
 - Equipped weapon item type is stored in player entity slot 0 at `GAM+3335 + 0x59` (`DS:0x8486`).
+
+## 8. Audio (Music Drivers, `.M` / `MUS.C0x` Tracks, `*.MID`, `SND.000`, `CONFIG.BB`)
+
+- **`CONFIG.BB`** (20 bytes): NUL-terminated ASCII hardware configuration string written by `INSTALL.EXE` (e.g. `Va388` for VGA + AdLib on port `0x388`, `Vr` for VGA + Roland MT-32).
+  - Byte 0: graphics mode (`V` = VGA/MCGA, etc.).
+  - Byte 1: music device — `a` AdLib (`MDRV.C00`), `c` CMS (`MDRV.C01`), `t` Tandy (`MDRV.C02`), `r` Roland MT-32/MIDI (`MDRV.C03`), `s` Covox Sound Master (`MDRV.C04`), `i` Innovation SSI-2001 (`MDRV.C05`).
+  - Remaining ASCII hex digits (optional): base I/O port address (default `388` for AdLib, `220` for CMS/Covox, `280` for Innovation).
+- **`MDRV.C00..C05`** (Origin LZW-compressed 16-bit x86 resident drivers): Four far jump entry points at offsets `+0` (`init(port)`), `+3` (`silence()`), `+6` (`start_song(far ptr)`), `+9` (`stop_song()`).
+  - **`MDRV.C00`** (1,593 bytes decompressed) drives the AdLib YM3812 (OPL2) at port `0x388` in 9-channel melodic mode (`0x01=0x20`, `0xBD=0x00`, `0x08=0x00`). It hooks `INT 08h` and divides by 4; since both `BADB.EXE` and `SND.000` program PIT channel 0 to divisor `0x13b1` (5041, `236.695 Hz`), the sequencer ticks at **`59.1739 Hz`**.
+  - **Bytecode opcodes** (high nibble = opcode, low nibble = channel `0..8` or sub-opcode):
+    - `0x0c nn` note off / pitch without key-on; `0x1c nn` note on (retrigger); `0x2c nn` note tie (legato); `0x3c vv` carrier attenuation (`0x40+op2`); `0x4c vv` modulator level (`0x40+op1`); `0x5c ss` signed pitch slide; `0x6c pv` vibrato (`period=p`, `depth=v`); `0x7c ii` load instrument `ii`.
+    - `0x81 cnt off16` call/repeat sub-block (16-level stack); `0x82 ticks` delay `ticks` sequencer ticks; `0x83 id <11 bytes>` define OPL2 instrument (5 modulator regs `20/40/60/80/E0`, 5 carrier regs, 1 channel `C0` byte); `0x85 cr` fade out; `0x86 cr` fade in; `0xEx` set loop point; `0xFx` return from sub-block or jump to loop point.
+    - Note byte `nn`: bits `7..5` = OPL2 block (octave), bits `4..0` = index into 24-entry F-Number table (natural, sharp, flat).
+- **Music files** (all Origin LZW-compressed):
+  - **`TITLE.M`** (2 tracks: attract Origin/farm, title logo/credits/menu), **`INTRO.M`** (11 tracks: story intro), **`ENDGAME.M`** (6 tracks: ending): 40-byte header of 20 `u16` LE offsets (0 = unused) followed by packed `MDRV` bytecode streams.
+  - **`MUS.C00`** (Layer 0 Overworld), **`MUS.C01`** (Layer 1 Crater), **`MUS.C02`** (Layer 2 Underground): single `MDRV` bytecode streams without the 40-byte offset table.
+  - **`TITLE.MID`**, **`INTRO.MID`**, **`ENDGAME.MID`**, **`GAME.MID`**: ASCII channel/program patch maps used by `MDRV.C03` (Roland MT-32 / MPU-401).
+- **`SND.000`** (5,441 bytes uncompressed): 16-byte header (`len`, `entry=0x10`) followed by a 16-bit PC speaker procedural SFX driver (`CS:0000 = file 0x10`).
+  - Programs PIT channel 0 to `0x13b1` (`236.695 Hz`), chaining to BIOS `INT 08h` every 13th tick (`18.2 Hz`).
+  - Contains 39 SFX table entries at `CS:0x00bb` (`0..38`, 8 bytes each) targeting 4 priority channels (`ch 0` highest to `ch 3` lowest). Each stage is a 44-byte (`0x2c`) descriptor driving PIT channel 2 frequency sweeps, wavetable pitch modulation, random jitter from `CS:0x047c`, silence gaps, loops, and chained next-stage pointers.

@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.17 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.18 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -19,6 +19,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - `GAM.000..002` & `GAM.099` world-state decoder (item types & player inventory, 157 world items, 16 active entities, 146 scheduled NPCs, day/night phase, triggers) and `GEN.000` monster spawn table decoder
   - `MSG.C00` (228 UI strings) & `MSG.001` (291 NPC dialogue strings) message decoder and runtime `GAME.EXE` conversation/topic table loader
   - `BLD.000`/`HUT.000` building interior overlays, cell-level collision (`TYPE.C00..C02`), and all six inter-layer portals
+  - Pure-Rust Yamaha YM3812 (AdLib OPL2) synthesizer (`opl2`), Origin `MDRV.C00` music sequencer (`TITLE.M`, `INTRO.M`, `ENDGAME.M`, `MUS.C00..02`), and `SND.000` 4-channel PC speaker procedural SFX driver (`audio`)
   - Case-insensitive game directory discovery (see [Finding your game files](#finding-your-game-files))
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
@@ -26,7 +27,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Plays the ending sequence after the win condition. Asking Equitus (dialogue NPC 75) for the latest news raises story event 8; once that conversation closes, `GAME.EXE` would relaunch `BADB.EXE` as `badb.exe STREBOR <character>`. The engine plays the same ending itself: 45 pages, one narration paragraph each, from `BADB.EXE`, with pictures from `END.SHP` (32 shapes) over the `CREDITS1.SHP` desert, `INTROPAL.VGA`, and the `BADBLOOD.SET` font. The hero shown in the scenes follows the chosen character, and `%s` in the narration is replaced by that character's name. Any key advances one page. After the last page, `THE END.`, a key quits, as the original returns to DOS. `--mode ending --story-page N` shows one ending page (0..44); `--char` selects the hero.
   - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. This classic framed view is the default.
   - Optional frameless full-view + HUD mode (`H`, or start with `--full-view`): removes the Populux TV frame so the map fills the whole 320×200 screen, with a compact HUD overlay showing the original health bottle in the bottom-right corner and the character, time of day, and readied weapon in the top-left corner. `H` switches back to the classic frame, including while a window is open. In this mode the bottle is drawn at half size (about 25×72 logical pixels) and tucked into the bottom-right corner, 4 pixels from the right and bottom edges; the classic frame keeps its original full-size bottle. The Options menu is unchanged. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
-  - Optional transparent text boxes (`B`, or start with `--transparent-ui`): the `VWIN.C00` windows (Talk, Inventory, Examine, Use, Options, and message popups) keep their riveted border, but the stone fill becomes a dark semi-transparent layer (about 62% black) over the live game view, with light `FON.C00` text and a brighter red selection and `more...` prompt. Off by default, so the original opaque windows are unchanged.
+  - Optional transparent text boxes (`B`, or start with `--transparent-ui`, `--no-sound`, `--dump-audio <dir>`): the `VWIN.C00` windows (Talk, Inventory, Examine, Use, Options, and message popups) keep their riveted border, but the stone fill becomes a dark semi-transparent layer (about 62% black) over the live game view, with light `FON.C00` text and a brighter red selection and `more...` prompt. Off by default, so the original opaque windows are unchanged.
   - Talk (`T`), Inventory (`I`), Examine (`E`), Use (`U`), and Options (`O`) panels drawn with `VWIN.C00`
   - NPC conversations loaded at runtime from `MSG.C00`, `MSG.001`, and `GAME.EXE`. After a topic is chosen, the player's quoted question is shown with a speech bubble, then the NPC reply. Long message boxes page with a red `more...` prompt instead of clipping.
   - Story-gated layer portals use the `GAM.099` zone active flags. Latest-news dialogue with NPCs 30 and 31 queues event 5 and opens the crater portal (zone 2). Topic dialogue with NPC 33 queues event 6 and activates zone 0 in Hut #27; stepping on that zone opens the Hut #27 underground portal. Topic dialogue with NPC 42 and latest-news dialogue with NPC 41 queue event 7 and open the return portal from the crater. Topic dialogue with NPC 50 queues event 10 and clears the special lock on entrance 68.
@@ -71,7 +72,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.17-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.18-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -86,6 +87,8 @@ For example, if `bad-blood-engine-0.1.0-alpha.17-x86_64.AppImage` is in `~/games
 | `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is readied for `Space` attacks (auto-loading from reserve ammo if empty). Ammo items reload their matching weapon. Other items show their use message. |
 | `O` | Options: Pause game, save game (`GAM.000`–`GAM.002` with editable save name), load game, Wimp Mode / Warrior Mode, use joystick (not yet implemented), Quit. Saves are written to `$XDG_DATA_HOME/bad-blood-engine/saves/` (`~/.local/share/bad-blood-engine/saves/`) or `--save-dir`, falling back to DOS `GAM.00x` files in the game folder. |
 | `G` | Pick up a nearby ground item |
+| `M` | Toggle AdLib OPL2 music on/off |
+| `Shift+S` | Toggle PC speaker sound effects on/off |
 | `F3` | Toggle the debug overlay (layer name, coordinates, collision notices). Off by default. |
 | `N` | Cycle day/night phase (Dawn / Day / Dusk / Night) |
 | `F` | Toggle debug free-camera mode (no collision) |
@@ -98,7 +101,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.17-x86_64.AppImage` is in `~/games
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.17 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.18 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

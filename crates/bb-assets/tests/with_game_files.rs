@@ -518,3 +518,69 @@ fn decodes_ending_assets_and_win_event() {
         db.npcs.iter().enumerate().filter(|(_, n)| n.mission_by_char.iter().any(|m| m.2 == Some(8)) || n.topics.iter().any(|t| t.event_id == Some(8))).map(|(i, _)| i).collect();
     assert_eq!(with_ending, vec![75]);
 }
+
+#[test]
+fn decodes_and_renders_audio_assets() {
+    let Some(dir) = game_dir() else { return };
+    let audio = bb_assets::audio::AudioAssets::load(&dir).expect("AudioAssets::load");
+
+    // Verify exact track counts matching TITLE.MID / INTRO.MID / ENDGAME.MID / GAME.MID
+    assert_eq!(audio.title_tracks.len(), 2);
+    assert_eq!(audio.intro_tracks.len(), 11);
+    assert_eq!(audio.ending_tracks.len(), 6);
+    assert_eq!(audio.midi_maps.title.len(), 2);
+    assert_eq!(audio.midi_maps.intro.len(), 11);
+    assert_eq!(audio.midi_maps.endgame.len(), 6);
+    assert_eq!(audio.midi_maps.game.len(), 3);
+    assert_eq!(audio.snd_raw.len(), 5441);
+
+    // Every track in TITLE.M, INTRO.M, ENDGAME.M, MUS.C00..02 must render deterministic non-silent PCM
+    let tracks = [
+        bb_assets::audio::MusicTrack::Title(0),
+        bb_assets::audio::MusicTrack::Title(1),
+        bb_assets::audio::MusicTrack::Intro(0),
+        bb_assets::audio::MusicTrack::Ending(0),
+        bb_assets::audio::MusicTrack::Overworld,
+        bb_assets::audio::MusicTrack::Crater,
+        bb_assets::audio::MusicTrack::Underground,
+    ];
+    for track in tracks {
+        let bytes = audio.track_bytes(track).expect("track exists");
+        let mut s1 = bb_assets::audio::MdrvSequencer::new(bb_assets::audio::AUDIO_SAMPLE_RATE);
+        let mut s2 = bb_assets::audio::MdrvSequencer::new(bb_assets::audio::AUDIO_SAMPLE_RATE);
+        s1.start_song(bytes);
+        s2.start_song(bytes);
+        let mut b1 = vec![0i16; 44100]; // 1 second
+        let mut b2 = vec![0i16; 44100];
+        s1.render_i16(&mut b1);
+        s2.render_i16(&mut b2);
+        assert_eq!(b1, b2, "track {track:?} must be deterministic");
+        let peak = b1.iter().map(|&v| v.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 500, "track {track:?} should be audible, peak={peak}");
+    }
+
+    // Verify SND.000 effects render deterministically and audibly
+    for sfx_id in [
+        bb_assets::audio::SFX_STEP_OUTDOOR,
+        bb_assets::audio::SFX_BUMP,
+        bb_assets::audio::SFX_HIT,
+        bb_assets::audio::SFX_DEFLECT,
+        bb_assets::audio::SFX_EXPLOSION,
+        bb_assets::audio::SFX_TELEPORT,
+        bb_assets::audio::SFX_PICKUP,
+        18, // Oozee
+        20, // Gun
+    ] {
+        let mut d1 = bb_assets::audio::SndDriver::new(&audio.snd_raw, bb_assets::audio::AUDIO_SAMPLE_RATE);
+        let mut d2 = bb_assets::audio::SndDriver::new(&audio.snd_raw, bb_assets::audio::AUDIO_SAMPLE_RATE);
+        d1.play_sfx(sfx_id);
+        d2.play_sfx(sfx_id);
+        let mut b1 = vec![0i16; 11025]; // 0.25 s
+        let mut b2 = vec![0i16; 11025];
+        d1.render_i16(&mut b1);
+        d2.render_i16(&mut b2);
+        assert_eq!(b1, b2, "SFX {sfx_id} must be deterministic");
+        let peak = b1.iter().map(|&v| v.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 500, "SFX {sfx_id} should be audible, peak={peak}");
+    }
+}

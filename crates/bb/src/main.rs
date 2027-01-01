@@ -1,8 +1,13 @@
 #![cfg_attr(all(windows, feature = "windows-gui"), windows_subsystem = "windows")]
 
+mod audio;
 mod intro;
 mod ui;
 
+use bb_assets::audio::{
+    AudioAssets, MusicTrack, SFX_BEEP, SFX_BUMP, SFX_DEFLECT, SFX_DOOR_SWITCH, SFX_EXPLOSION, SFX_HAZARD_HIT, SFX_HIT, SFX_PICKUP, SFX_STAIRS, SFX_STEP_INDOOR, SFX_STEP_OUTDOOR, SFX_TELEPORT,
+    SFX_WALL_HIT,
+};
 use bb_assets::combat::{
     apply_npc_death, compute_damage, default_weapon_for_char, CombatTables, WeaponTemplate, VEXP_DEFLECT_FRAMES, VEXP_DEFLECT_SHAPE, VEXP_EXPLOSION_FRAMES, VEXP_EXPLOSION_SHAPE, VEXP_HIT_FRAMES,
     VEXP_HIT_SHAPE,
@@ -112,6 +117,8 @@ struct Cli {
     free_cam: bool,
     walk_script: Option<String>,
     screenshot: Option<PathBuf>,
+    dump_audio: Option<PathBuf>,
+    no_sound: bool,
     intro_ms: Option<u32>,
     story_page: usize,
     scale: usize,
@@ -140,6 +147,8 @@ impl Default for Cli {
             free_cam: false,
             walk_script: None,
             screenshot: None,
+            dump_audio: None,
+            no_sound: false,
             intro_ms: None,
             story_page: 0,
             scale: 3,
@@ -253,6 +262,11 @@ fn parse_cli() -> Result<Cli, String> {
                 }
             }
             "--no-hud" => cli.no_hud = true,
+            "--no-sound" => cli.no_sound = true,
+            "--dump-audio" => {
+                let val = args.next().ok_or("--dump-audio requires a directory path")?;
+                cli.dump_audio = Some(PathBuf::from(val));
+            }
             "--full-view" => cli.full_view = true,
             "--transparent-ui" | "--transparent-box" => cli.transparent_ui = true,
             "--debug" => cli.debug_overlay = true,
@@ -297,6 +311,8 @@ fn print_help() {
     println!("  --panel talk|inventory|examine|use|options  Open HUD panel immediately");
     println!("  --save 0|1|2|99              GAM slot to load (default: 99 new game)");
     println!("  --map 0|1|2                  Override starting map layer");
+    println!("  --no-sound                   Disable AdLib music and PC speaker sound effects");
+    println!("  --dump-audio <DIR>           Render sample music & SFX WAV files to <DIR> and exit");
     println!("  --char 0|1|2                 Override character (0=Vartak, 1=Jak, 2=Dekker)");
     println!("  --hp N                       Override starting HP (for bottle meter testing)");
     println!("  --time dawn|day|dusk|night   Override time-of-day phase");
@@ -328,6 +344,8 @@ fn print_help() {
     println!("  O              Options (pause, save/load, Wimp/Warrior mode, joystick, quit)");
     println!("  G              Pick up adjacent ground item");
     println!("  N              Cycle time of day (Dawn / Day / Dusk / Night)");
+    println!("  M              Toggle AdLib music on/off");
+    println!("  Shift+S        Toggle PC speaker sound effects on/off");
     println!("  F3             Toggle debug overlay (layer, coords, collision notices)");
     println!("  F              Toggle debug free-camera mode");
     println!("  1 / 2 / 3      Jump to Overworld / Crater / Underground");
@@ -384,6 +402,7 @@ struct Assets {
     vexp: Option<ShapeTable>,
     vmon: Vec<Option<ShapeTable>>,
     combat: CombatTables,
+    audio: Option<AudioAssets>,
 }
 
 impl Assets {
@@ -429,6 +448,7 @@ impl Assets {
         let vmis = dir.read_file("VMIS.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let vexp = dir.read_file("VEXP.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let combat = CombatTables::load(dir).unwrap_or_default();
+        let audio = AudioAssets::load(dir).ok();
         let mut vmon = Vec::with_capacity(27);
         for m in 0..=26u8 {
             let tbl = dir.read_file(&format!("VMON.C{m:02}")).ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
@@ -467,6 +487,7 @@ impl Assets {
             vexp,
             vmon,
             combat,
+            audio,
         })
     }
 }
@@ -615,6 +636,7 @@ struct State {
     initial_machinery: Machinery,
     initial_player: PlayerPos,
     initial_facing: Direction,
+    pending_sfx: Vec<u8>,
 }
 
 impl State {
@@ -652,12 +674,19 @@ impl State {
         self.equipped_weapon.unwrap_or_else(|| default_weapon_for_char(self.char_idx))
     }
 
+    fn queue_sfx(&mut self, sfx_id: u8) {
+        self.pending_sfx.push(sfx_id);
+    }
+
     fn spawn_explosion(&mut self, px: i32, py: i32, layer: u8, building_id: Option<usize>, floor: usize, base_shape: usize, max_frames: u8) {
         self.explosions.push(Explosion { px, py, layer, building_id, floor, base_shape, frame: 0, max_frames, tick_div: 0 });
     }
 
     fn spawn_weapon_projectile(&mut self, from_player: bool, tmpl_idx: usize, dir: Direction, origin_px: i32, origin_py: i32, layer: u8, building_id: Option<usize>, floor: usize) {
         let Some(tmpl) = self.weapon_templates.get(tmpl_idx).cloned() else { return };
+        if tmpl.sfx_id >= 0 && (tmpl.sfx_id as usize) < bb_assets::audio::NUM_SFX {
+            self.queue_sfx(tmpl.sfx_id as u8);
+        }
         let (ox, oy) = tmpl.muzzle_offsets[dir as usize];
         let mut range_cells = tmpl.range_cells.max(1) as i32;
         if range_cells > 1 && matches!(dir, Direction::North | Direction::West) {
@@ -814,6 +843,7 @@ impl State {
                 if self.projectile_hits_wall(assets, proj.layer, proj.building_id, proj.floor, proj.px, proj.py) {
                     let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
                     self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                    self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_WALL_HIT });
                     hit_done = true;
                     break;
                 }
@@ -841,11 +871,13 @@ impl State {
                             match compute_damage(proj.raw_damage, def) {
                                 None => {
                                     self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                                    self.queue_sfx(SFX_DEFLECT);
                                 }
                                 Some(dmg) => {
                                     self.monsters[mi].hp -= dmg;
                                     let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
                                     self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                    self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                     if self.monsters[mi].hp <= 0 {
                                         self.monsters[mi].alive = false;
                                         self.monsters[mi].corpse_ticks = 14;
@@ -892,11 +924,13 @@ impl State {
                         match compute_damage(proj.raw_damage, def) {
                             None => {
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                                self.queue_sfx(SFX_DEFLECT);
                             }
                             Some(dmg) => {
                                 self.npcs[ni].hp -= dmg;
                                 let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                 if self.npcs[ni].hp <= 0 {
                                     self.npcs[ni].alive = false;
                                     self.npcs[ni].corpse_ticks = 14;
@@ -920,11 +954,13 @@ impl State {
                         match compute_damage(proj.raw_damage, def) {
                             None => {
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                                self.queue_sfx(SFX_DEFLECT);
                             }
                             Some(dmg) => {
                                 self.hp = (self.hp - dmg).max(0);
                                 let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_HIT_SHAPE, VEXP_HIT_FRAMES) };
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                 if self.hp <= 0 {
                                     self.trigger_player_death();
                                     return;
@@ -1268,6 +1304,7 @@ impl State {
 
         if let Some((_, idx, itype)) = found {
             self.world_items[idx].owner = 0xfe;
+            self.queue_sfx(SFX_PICKUP);
             let rng = self.next_rand();
             if let Some(def) = self.item_types.get_mut(itype as usize) {
                 def.carried_qty = def.carried_qty.saturating_add(1).min(def.max_qty.max(1));
@@ -1738,6 +1775,7 @@ impl State {
         let occupied = self.active_entity_cells();
         if collides_with_entity(tx, ty, &occupied) {
             self.set_debug("BLOCKED (ENTITY)", 2);
+            self.queue_sfx(SFX_BUMP);
             return StepOutcome::Blocked { flags: terrain::SOLID, hazard_damage: 0 };
         }
 
@@ -1750,36 +1788,52 @@ impl State {
         match outcome {
             StepOutcome::Moved => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                if self.step_frame % 2 == 1 {
+                    self.queue_sfx(if self.player.building_id.is_some() { SFX_STEP_INDOOR } else { SFX_STEP_OUTDOOR });
+                }
             }
             StepOutcome::EnteredBuilding(id) => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                if self.player.layer != 0 {
+                    self.queue_sfx(SFX_DOOR_SWITCH);
+                }
                 self.set_debug(format!("ENTERED BLD #{id}"), 3);
             }
             StepOutcome::ExitedBuilding => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                if self.player.layer != 0 {
+                    self.queue_sfx(SFX_STAIRS);
+                }
                 self.set_debug("EXITED BUILDING", 3);
             }
             StepOutcome::ChangedFloor(f) => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                if self.player.layer != 0 {
+                    self.queue_sfx(SFX_STAIRS);
+                }
                 self.set_debug(format!("FLOOR {}", f + 1), 3);
             }
             StepOutcome::TransitionedLayer(portal) => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                self.queue_sfx(SFX_TELEPORT);
                 self.set_debug(portal.label.to_ascii_uppercase(), 4);
             }
             StepOutcome::Blocked { hazard_damage, .. } => {
                 if hazard_damage > 0 {
                     let dmg = if self.wimp_mode { (hazard_damage as i32 / 2).max(1) } else { hazard_damage as i32 };
                     self.hp = (self.hp - dmg).max(0);
+                    self.queue_sfx(SFX_HAZARD_HIT);
                     self.set_debug(format!("HAZARD (-{dmg} HP)"), 2);
                     if self.hp <= 0 {
                         self.trigger_player_death();
                     }
                 } else {
+                    self.queue_sfx(SFX_BUMP);
                     self.set_debug("BLOCKED", 2);
                 }
             }
             StepOutcome::LockedDoor(_) => {
+                self.queue_sfx(SFX_BEEP);
                 let msg = assets.messages.format(194, None).unwrap_or_default();
                 if !msg.is_empty() {
                     self.panel = ActivePanel::Message(msg);
@@ -1787,6 +1841,7 @@ impl State {
             }
             StepOutcome::UnlockedWithKey(id) => {
                 self.step_frame = self.step_frame.wrapping_add(1);
+                self.queue_sfx(SFX_DOOR_SWITCH);
                 let msg = assets.messages.format(195, None).unwrap_or_default();
                 if !msg.is_empty() {
                     self.panel = ActivePanel::Message(msg);
@@ -2908,6 +2963,7 @@ fn run() -> Result<(), String> {
         initial_machinery: Machinery::default(),
         initial_player: player,
         initial_facing: start_facing,
+        pending_sfx: Vec::new(),
     };
     let initial_gam_bytes = game_dir.read_file("GAM.099").ok();
     state.initial_story = initial_gam_bytes.as_deref().map(StoryState::from_gam).unwrap_or_default();
@@ -2997,6 +3053,13 @@ fn run() -> Result<(), String> {
 
     let mut rgb = vec![0u8; SCREEN_W * SCREEN_H * 3];
 
+    if let Some(audio_dir) = &cli.dump_audio {
+        let audio_assets = assets.audio.as_ref().ok_or("Audio files (TITLE.M, MUS.C0x, SND.000) not found in game directory")?;
+        audio::dump_wav_samples(audio_assets, audio_dir).map_err(|e| format!("Failed to write WAV samples: {e}"))?;
+        println!("Wrote WAV samples to {}", audio_dir.display());
+        return Ok(());
+    }
+
     if let Some(shot_path) = &cli.screenshot {
         for _ in 0..8 {
             state.machinery.tick(&mut state.maps);
@@ -3037,6 +3100,7 @@ fn run() -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = creator.create_texture_streaming(PixelFormatEnum::RGB24, SCREEN_W as u32, SCREEN_H as u32).map_err(|e| format!("SDL2 texture failed: {e}"))?;
 
+    let mut audio_engine = assets.audio.as_ref().map(|a| audio::AudioEngine::new(&sdl, a, !cli.no_sound));
     let mut events = sdl.event_pump().map_err(|e| format!("SDL2 event pump failed: {e}"))?;
     let mut last_title = Instant::now();
     let mut last_step = Instant::now();
@@ -3045,175 +3109,192 @@ fn run() -> Result<(), String> {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => state.should_quit = true,
-                Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => match state.mode {
-                    Mode::Title => {
-                        if !matches!(state.panel, ActivePanel::None) {
-                            if kc == Keycode::B && !matches!(state.panel, ActivePanel::SaveNameInput { .. }) {
-                                state.transparent_ui = !state.transparent_ui;
+                Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => {
+                    let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
+                    if !typing_name && kc == Keycode::M {
+                        if let Some(ref mut ae) = audio_engine {
+                            let on = ae.toggle_music();
+                            state.set_debug(if on { "MUSIC ON" } else { "MUSIC OFF" }, 2);
+                        }
+                        continue;
+                    }
+                    if !typing_name && kc == Keycode::S && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD | Mod::LALTMOD | Mod::RALTMOD) {
+                        if let Some(ref mut ae) = audio_engine {
+                            let on = ae.toggle_sfx();
+                            state.set_debug(if on { "SFX ON" } else { "SFX OFF" }, 2);
+                        }
+                        continue;
+                    }
+                    match state.mode {
+                        Mode::Title => {
+                            if !matches!(state.panel, ActivePanel::None) {
+                                if kc == Keycode::B && !matches!(state.panel, ActivePanel::SaveNameInput { .. }) {
+                                    state.transparent_ui = !state.transparent_ui;
+                                } else {
+                                    handle_panel_key(kc, keymod, &mut state, &assets, &game_dir);
+                                }
                             } else {
+                                match kc {
+                                    Keycode::Escape => state.should_quit = true,
+                                    Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
+                                        let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                        if intro::on_menu(elapsed) {
+                                            state.story_page = 0;
+                                            state.story_started = Instant::now();
+                                            state.story_page_started = Instant::now();
+                                            state.story_dwells.clear();
+                                            state.mode = Mode::StoryIntro;
+                                        } else {
+                                            state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                        }
+                                    }
+                                    Keycode::Num2 | Keycode::Kp2 => {
+                                        let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                        if intro::on_menu(elapsed) {
+                                            state.open_load_slots(true, &game_dir);
+                                        } else {
+                                            state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                        }
+                                    }
+                                    _ => {
+                                        let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                                        if !intro::on_menu(elapsed) {
+                                            state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Mode::StoryIntro => {
+                            // DOS advances one page on any key, including Esc, Enter and Space.
+                            let _ = kc;
+                            let dwell = state.story_page_started.elapsed().as_millis() as u32;
+                            state.story_dwells.push(dwell);
+                            if state.story_page + 1 >= intro::story_page_count() {
+                                state.char_select_cursor = state.char_idx;
+                                state.mode = Mode::CharSelect;
+                            } else {
+                                state.story_page += 1;
+                                state.story_page_started = Instant::now();
+                            }
+                        }
+                        Mode::Ending => {
+                            // Any key advances one page; after "THE END." the original returns to DOS.
+                            let _ = kc;
+                            if state.story_page + 1 >= intro::ending_page_count() {
+                                // BADB.EXE calls exit(0) after the last page.
+                                state.should_quit = true;
+                            } else {
+                                state.story_page += 1;
+                            }
+                        }
+                        Mode::TvTitle => match kc {
+                            Keycode::Escape => state.should_quit = true,
+                            Keycode::Return | Keycode::Space => {
+                                state.char_select_cursor = state.char_idx;
+                                state.mode = Mode::CharSelect;
+                            }
+                            _ => {}
+                        },
+                        Mode::CharSelect => match kc {
+                            Keycode::Escape => {
+                                state.mode = Mode::Title;
+                                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                            }
+                            Keycode::Left | Keycode::A => {
+                                state.char_select_cursor = (state.char_select_cursor + 2) % 3;
+                            }
+                            Keycode::Right | Keycode::D => {
+                                state.char_select_cursor = (state.char_select_cursor + 1) % 3;
+                            }
+                            Keycode::Num1 => state.char_select_cursor = 0,
+                            Keycode::Num2 => state.char_select_cursor = 1,
+                            Keycode::Num3 => state.char_select_cursor = 2,
+                            Keycode::Return | Keycode::Space => {
+                                let (vpc_idx, _) = CHAR_SELECT_ORDER[state.char_select_cursor % 3];
+                                state.char_idx = vpc_idx;
+                                state.max_hp = assets.dialogue.max_hp_for_char(vpc_idx);
+                                state.hp = state.max_hp;
+                                state.reset_new_game(&assets);
+                                state.mode = Mode::World;
+                            }
+                            _ => {}
+                        },
+                        Mode::World => {
+                            let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
+                            if !typing_name && kc == Keycode::H {
+                                // Works while a window is open too; the panel stays as it is.
+                                state.view = state.view.toggled();
+                            } else if !typing_name && kc == Keycode::B {
+                                // Optional transparent text boxes; works while a window is open.
+                                state.transparent_ui = !state.transparent_ui;
+                            } else if !matches!(state.panel, ActivePanel::None) {
                                 handle_panel_key(kc, keymod, &mut state, &assets, &game_dir);
-                            }
-                        } else {
-                            match kc {
-                                Keycode::Escape => state.should_quit = true,
-                                Keycode::Num1 | Keycode::Kp1 | Keycode::Return | Keycode::Space => {
-                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
-                                    if intro::on_menu(elapsed) {
-                                        state.story_page = 0;
-                                        state.story_started = Instant::now();
-                                        state.story_page_started = Instant::now();
-                                        state.story_dwells.clear();
-                                        state.mode = Mode::StoryIntro;
-                                    } else {
-                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                            } else {
+                                match kc {
+                                    Keycode::Escape => state.should_quit = true,
+                                    Keycode::Space => state.player_attack(&assets),
+                                    Keycode::T => state.open_talk(&assets),
+                                    Keycode::I => state.open_inventory(),
+                                    Keycode::E => state.open_examine(&assets),
+                                    Keycode::U => state.open_use(&assets),
+                                    Keycode::O => state.open_options(),
+                                    Keycode::G => state.pickup_nearby_item(&assets),
+                                    Keycode::F3 => {
+                                        state.show_debug = !state.show_debug;
+                                        if state.show_debug {
+                                            state.set_debug("DEBUG ON", 2);
+                                        }
                                     }
-                                }
-                                Keycode::Num2 | Keycode::Kp2 => {
-                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
-                                    if intro::on_menu(elapsed) {
-                                        state.open_load_slots(true, &game_dir);
-                                    } else {
-                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                    Keycode::F1 => {
+                                        state.char_select_cursor = state.char_idx;
+                                        state.mode = Mode::CharSelect;
                                     }
-                                }
-                                _ => {
-                                    let elapsed = state.intro_started.elapsed().as_millis() as u32;
-                                    if !intro::on_menu(elapsed) {
-                                        state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                                    Keycode::Num1 => {
+                                        state.player.layer = 0;
+                                        state.player.building_id = None;
+                                        state.player.floor = 0;
+                                        state.rebuild_monsters(&assets);
+                                        state.set_debug("OVERWORLD (C00)", 2);
                                     }
-                                }
-                            }
-                        }
-                    }
-                    Mode::StoryIntro => {
-                        // DOS advances one page on any key, including Esc, Enter and Space.
-                        let _ = kc;
-                        let dwell = state.story_page_started.elapsed().as_millis() as u32;
-                        state.story_dwells.push(dwell);
-                        if state.story_page + 1 >= intro::story_page_count() {
-                            state.char_select_cursor = state.char_idx;
-                            state.mode = Mode::CharSelect;
-                        } else {
-                            state.story_page += 1;
-                            state.story_page_started = Instant::now();
-                        }
-                    }
-                    Mode::Ending => {
-                        // Any key advances one page; after "THE END." the original returns to DOS.
-                        let _ = kc;
-                        if state.story_page + 1 >= intro::ending_page_count() {
-                            // BADB.EXE calls exit(0) after the last page.
-                            state.should_quit = true;
-                        } else {
-                            state.story_page += 1;
-                        }
-                    }
-                    Mode::TvTitle => match kc {
-                        Keycode::Escape => state.should_quit = true,
-                        Keycode::Return | Keycode::Space => {
-                            state.char_select_cursor = state.char_idx;
-                            state.mode = Mode::CharSelect;
-                        }
-                        _ => {}
-                    },
-                    Mode::CharSelect => match kc {
-                        Keycode::Escape => {
-                            state.mode = Mode::Title;
-                            state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
-                        }
-                        Keycode::Left | Keycode::A => {
-                            state.char_select_cursor = (state.char_select_cursor + 2) % 3;
-                        }
-                        Keycode::Right | Keycode::D => {
-                            state.char_select_cursor = (state.char_select_cursor + 1) % 3;
-                        }
-                        Keycode::Num1 => state.char_select_cursor = 0,
-                        Keycode::Num2 => state.char_select_cursor = 1,
-                        Keycode::Num3 => state.char_select_cursor = 2,
-                        Keycode::Return | Keycode::Space => {
-                            let (vpc_idx, _) = CHAR_SELECT_ORDER[state.char_select_cursor % 3];
-                            state.char_idx = vpc_idx;
-                            state.max_hp = assets.dialogue.max_hp_for_char(vpc_idx);
-                            state.hp = state.max_hp;
-                            state.reset_new_game(&assets);
-                            state.mode = Mode::World;
-                        }
-                        _ => {}
-                    },
-                    Mode::World => {
-                        let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
-                        if !typing_name && kc == Keycode::H {
-                            // Works while a window is open too; the panel stays as it is.
-                            state.view = state.view.toggled();
-                        } else if !typing_name && kc == Keycode::B {
-                            // Optional transparent text boxes; works while a window is open.
-                            state.transparent_ui = !state.transparent_ui;
-                        } else if !matches!(state.panel, ActivePanel::None) {
-                            handle_panel_key(kc, keymod, &mut state, &assets, &game_dir);
-                        } else {
-                            match kc {
-                                Keycode::Escape => state.should_quit = true,
-                                Keycode::Space => state.player_attack(&assets),
-                                Keycode::T => state.open_talk(&assets),
-                                Keycode::I => state.open_inventory(),
-                                Keycode::E => state.open_examine(&assets),
-                                Keycode::U => state.open_use(&assets),
-                                Keycode::O => state.open_options(),
-                                Keycode::G => state.pickup_nearby_item(&assets),
-                                Keycode::F3 => {
-                                    state.show_debug = !state.show_debug;
-                                    if state.show_debug {
-                                        state.set_debug("DEBUG ON", 2);
+                                    Keycode::Num2 => {
+                                        state.player.layer = 1;
+                                        state.player.building_id = None;
+                                        state.player.floor = 0;
+                                        state.rebuild_monsters(&assets);
+                                        state.set_debug("CRATER (C01)", 2);
                                     }
-                                }
-                                Keycode::F1 => {
-                                    state.char_select_cursor = state.char_idx;
-                                    state.mode = Mode::CharSelect;
-                                }
-                                Keycode::Num1 => {
-                                    state.player.layer = 0;
-                                    state.player.building_id = None;
-                                    state.player.floor = 0;
-                                    state.rebuild_monsters(&assets);
-                                    state.set_debug("OVERWORLD (C00)", 2);
-                                }
-                                Keycode::Num2 => {
-                                    state.player.layer = 1;
-                                    state.player.building_id = None;
-                                    state.player.floor = 0;
-                                    state.rebuild_monsters(&assets);
-                                    state.set_debug("CRATER (C01)", 2);
-                                }
-                                Keycode::Num3 => {
-                                    state.player.layer = 2;
-                                    state.player.building_id = None;
-                                    state.player.floor = 0;
-                                    state.rebuild_monsters(&assets);
-                                    state.set_debug("UNDERGROUND (C02)", 2);
-                                }
-                                Keycode::N => {
-                                    let next = state.day_phase.next();
-                                    state.set_day_phase(next, &assets, true);
-                                }
-                                Keycode::C => {
-                                    state.char_idx = (state.char_idx + 1) % 3;
-                                    state.set_debug(CHAR_NAMES[state.char_idx], 2);
-                                }
-                                Keycode::H => state.view = state.view.toggled(),
-                                Keycode::F => {
-                                    state.free_cam = !state.free_cam;
-                                    if !state.free_cam {
-                                        state.sync_cam_to_player();
-                                        state.set_debug("COLLISION ON", 2);
-                                    } else {
-                                        state.set_debug("FREE-CAM (DEBUG)", 2);
+                                    Keycode::Num3 => {
+                                        state.player.layer = 2;
+                                        state.player.building_id = None;
+                                        state.player.floor = 0;
+                                        state.rebuild_monsters(&assets);
+                                        state.set_debug("UNDERGROUND (C02)", 2);
                                     }
+                                    Keycode::N => {
+                                        let next = state.day_phase.next();
+                                        state.set_day_phase(next, &assets, true);
+                                    }
+                                    Keycode::C => {
+                                        state.char_idx = (state.char_idx + 1) % 3;
+                                        state.set_debug(CHAR_NAMES[state.char_idx], 2);
+                                    }
+                                    Keycode::H => state.view = state.view.toggled(),
+                                    Keycode::F => {
+                                        state.free_cam = !state.free_cam;
+                                        if !state.free_cam {
+                                            state.sync_cam_to_player();
+                                            state.set_debug("COLLISION ON", 2);
+                                        } else {
+                                            state.set_debug("FREE-CAM (DEBUG)", 2);
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
                             }
                         }
                     }
-                },
+                }
                 _ => {}
             }
         }
@@ -3270,6 +3351,22 @@ fn run() -> Result<(), String> {
         } else if last_title.elapsed() >= Duration::from_millis(120) {
             state.title_tick = state.title_tick.wrapping_add(1);
             last_title = Instant::now();
+        }
+
+        if let (Some(ae), Some(aa)) = (audio_engine.as_mut(), assets.audio.as_ref()) {
+            let desired = match state.mode {
+                Mode::Title => audio::attract_music_track(state.intro_started.elapsed().as_millis() as u32),
+                Mode::StoryIntro => audio::story_intro_music_track(state.story_page),
+                Mode::Ending => audio::ending_music_track(state.story_page),
+                Mode::World if state.hp > 0 && !matches!(state.panel, ActivePanel::PlayerDead { .. }) => Some(MusicTrack::for_layer(state.player.layer)),
+                _ => None,
+            };
+            ae.sync_music(aa, desired);
+            for sfx_id in state.pending_sfx.drain(..) {
+                ae.play_sfx(sfx_id);
+            }
+        } else {
+            state.pending_sfx.clear();
         }
 
         render_frame(&assets, &state, &game_dir, &mut rgb);

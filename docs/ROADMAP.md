@@ -52,7 +52,7 @@ This tracks the staged path from the initial asset/rendering foundation to a pla
 ## Phase 4 — Audio, Cutscenes & Beta Release
 
 - [x] `BADB.EXE` attract sequence through the Begin/Continue menu (Origin logo, farm, sunset and explosion, title logo, desert credits, menu), compared with DOSBox. Story intro (`INTRO.SHP`, narration from `BADB.EXE`) plays after Begin game and before character select (0.1.0-alpha.16). Ending sequence (`END.SHP`) plays after story event 8, raised by asking Equitus for the latest news (0.1.0-alpha.17): 45 pages from `BADB.EXE` narration and `END.SHP`, ending on `THE END.` and then quitting.
-- [ ] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`)
+- [x] Music & SFX playback (`*.MID`, `*.M`, `MUS.C00..02`, `SND.000`, `MDRV.C00..05`) (0.1.0-alpha.18): pure-Rust YM3812 AdLib/OPL2 synthesizer and exact `MDRV.C00` sequencer at 59.174 Hz for `TITLE.M`, `INTRO.M`, `ENDGAME.M`, and `MUS.C00..02`; exact `SND.000` 4-channel PC speaker procedural SFX synth at 236.7 Hz for footsteps, bumps, weapons (`WeaponTemplate::sfx_id`), hits, deflections, explosions, pickups, doors/switches, and teleports; `--no-sound`, `--dump-audio`, `M` (music toggle), and `Shift+S` (SFX toggle), with silent headless fallback
 - [ ] Linux AppImage and portable Windows x64 beta release packaging and testing
 - [x] Optional quality-of-life: frameless "full-view + HUD" mode removing the Populux TV frame (`H` / `--full-view`), added in 0.1.0-alpha.12
 - [x] Optional quality-of-life: half-size corner health bottle in full-view mode, and optional transparent text boxes (`B` / `--transparent-ui`), added in 0.1.0-alpha.13
