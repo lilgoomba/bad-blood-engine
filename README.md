@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.19 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.20 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -34,14 +34,14 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
   - Locked doors use the BLD locked flags, the key item (noun `0x33`, item type 22), and the special locks on entrances 68 and 80. A locked door shows `MSG.C00` 194. Opening one with the key shows `MSG.C00` 195. Debug layer keys `1`/`2`/`3` and free camera `F` still bypass exploration limits.
   - Underground machinery switches (`TYPE == 0x0100`) are checked on the cell immediately north of the player after a step. The matching switch applies its patch records, which run the original patch bytecode and copy source tiles onto destination tiles. Switch messages are composed from the strings in `GAME.EXE`.
   - Exploration of all three world map layers (`C00` Overworld, `C01` Crater, `C02` Underground) with terrain, building, and entity collision, scheduled NPCs, wilderness monsters, ground items, directional player facing, and the day/night cycle (`VDAY.C00..03`)
-  - Real-time combat (`Space` to attack) faithful to `GAME.EXE`: runtime-loaded weapon templates (`GAM+2198`), Warrior vs Wimp Mode monster stats (`DS:0x07f4` / `DS:0x0bb4`), melee & ranged projectiles (`VMIS.C00`), hit/deflect/explosion effects (`VEXP.C00`), ammo/clip/reserve & Oozee 3-round burst, hostile enemy & faction AI, NPC/monster death & loot drops (including roster 88's key drop and roster 112's entrance 80 unlock), and the original `GAME.EXE` player death prompt
+  - Real-time combat (`Space` to attack) faithful to `GAME.EXE`: runtime-loaded weapon templates (`GAM+2198`), Warrior vs Wimp Mode monster stats (`DS:0x07f4` / `DS:0x0bb4`), melee & ranged projectiles (`VMIS.C00`), hit/deflect/explosion effects (`VEXP.C00`), bazooka & grenade splash damage (30 px / 38 px box, player skipped in Wimp Mode and capped to 5 net HP in Warrior Mode, grenade range-end detonation), overkill piercing continuation (`0x0dfbb`), corpse/death animations (`DS:0x113e` / `DS:0x114c`), ammo/clip/reserve & Oozee 3-round burst, hostile enemy & faction AI, NPC/monster death & loot drops (including roster 88's key drop and roster 112's entrance 80 unlock), and the original `GAME.EXE` player death prompt
+  - DOS-compatible save and load (`GAM.000`–`GAM.002`) via Options (`O`), title-menu `Continue`, and the death prompt, stored in `~/.local/share/bad-blood-engine/saves/` (or `--save-dir`) with read fallback to DOS saves in the game folder
+  - Joystick & gamepad support (SDL2 GameController + raw Joystick fallback with hot-plugging): Options -> `use joystick` uses runtime `MSG.C00` #34/#35 detection and center calibration and saves `use_joystick` to `settings.ini`; stick/D-pad uses the original dominant-axis 4-way movement, Button 1 = attack/confirm, Button 2 = right-side icon-bar menu (`Talk`/`Inventory`/`Examine`/`Use`/`Options`) or cancel, Both buttons = pick up (`G`), plus gamepad shortcuts (`X`=Get, `Y`=Talk, `LB`=Inventory, `RB`=Use, `Back`=Examine, `Start`=Options)
   - Headless `--screenshot <file.png>` rendering for automated verification
 
 ### Not implemented yet
 
 - Dropping items. There is no drop key.
-- Save and load. The Options entries show "Save/Load not yet implemented."
-- Joystick. The Options entry shows "Joystick not yet implemented."
 - Zone 5 (Hut #46 to the underground) is activated by using the rope (noun `0x3a`) inside that hut, but the rope is not otherwise special-cased.
 
 ## Building and running

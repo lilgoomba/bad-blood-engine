@@ -15,6 +15,8 @@ const EMPTY_SLOT_LABEL_DS: usize = 0x07e2;
 const SAVE_NAME_PROMPT_DS: usize = 0x33f5;
 const WARRIOR_MONSTERS_DS: usize = 0x07f4;
 const WIMP_MONSTERS_DS: usize = 0x0bb4;
+const CORPSE_TABLE_DS: usize = 0x113e;
+const CORPSE_DELAYS_DS: usize = 0x114c;
 const DROP_CHANCE_DS: usize = 0x115e;
 const DROP_NOUNS_DS: usize = 0x1179;
 const FALLBACK_WEIGHTS_DS: usize = 0x129b;
@@ -27,6 +29,10 @@ pub const NUM_MONSTER_STATS: usize = 32;
 pub const PLAYER_STATS_BASE: usize = 29;
 /// Number of wilderness monster drop entries (`DS:0x115e`).
 pub const NUM_DROP_MONSTERS: usize = 27;
+/// Number of corpse animation entries at `GAME.EXE` `DS:0x113e` (7 pairs of `(start_frame, count)`).
+pub const NUM_CORPSE_TYPES: usize = 7;
+/// Number of corpse tick-delay entries at `GAME.EXE` `DS:0x114c`.
+pub const NUM_CORPSE_DELAYS: usize = 6;
 
 /// `VEXP.C00` shape index for a blood/hit impact (`GAME.EXE` `0x0dfac`).
 pub const VEXP_HIT_SHAPE: usize = 0x14;
@@ -56,6 +62,10 @@ pub struct WeaponTemplate {
     pub speed_px: u8,
     /// True if firing consumes `loaded_ammo` (`+0x0e != 0`).
     pub uses_ammo: bool,
+    /// Splash damage flag (`+0x0d`; `1` for bazooka template 7 and grenade template 8).
+    pub splash_type: u8,
+    /// Splash damage radius in world pixels (`+0x0c`; `30` px for bazooka 7, `38` px for grenade 8).
+    pub splash_radius: u8,
     /// Base shape index in `VMIS.C00` (`+0x13`; `< 0` means invisible melee hitbox).
     pub vmis_base: i8,
     /// Shapes per facing direction in `VMIS.C00` (`+0x14`).
@@ -88,6 +98,8 @@ impl WeaponTemplate {
             range_cells: b[0x0a],
             speed_px: b[0x0b],
             uses_ammo: b[0x0e] != 0,
+            splash_type: b[0x0d],
+            splash_radius: b[0x0c],
             vmis_base: b[0x13] as i8,
             vmis_stride: b[0x14],
             clip_size,
@@ -182,6 +194,12 @@ impl WeaponTemplate {
         }
     }
 
+    /// True if this weapon deals area splash damage on impact (`GAME.EXE` `0x0dbd8`: `+0x10 == 1`).
+    #[inline]
+    pub fn has_splash(&self) -> bool {
+        self.splash_type == 1 && self.splash_radius > 0
+    }
+
     /// True if template index triggers a 6-frame `VEXP.C00` explosion (`GAME.EXE` `0x0dfed`: bazooka 7, grenade 8).
     #[inline]
     pub fn is_explosive(tmpl_idx: usize) -> bool {
@@ -228,6 +246,10 @@ pub struct CombatTables {
     pub warrior: [MonsterCombatStats; NUM_MONSTER_STATS],
     pub wimp: [MonsterCombatStats; NUM_MONSTER_STATS],
     pub factions: [u8; NUM_MONSTER_STATS],
+    /// Corpse animation `(start_frame, frame_count)` pairs from `GAME.EXE` `DS:0x113e`.
+    pub corpse_table: [(u8, u8); NUM_CORPSE_TYPES],
+    /// Corpse per-frame tick delays indexed by remaining `frames_left` from `GAME.EXE` `DS:0x114c`.
+    pub corpse_delays: [u8; NUM_CORPSE_DELAYS],
     pub drop_chance: [u8; NUM_DROP_MONSTERS],
     pub drop_nouns: [[u8; 10]; NUM_DROP_MONSTERS],
     pub fallback_weights: [u8; 4],
@@ -258,6 +280,8 @@ impl Default for CombatTables {
             warrior,
             wimp,
             factions,
+            corpse_table: [(16, 4), (20, 4), (12, 4), (8, 3), (18, 4), (56, 4), (0, 1)],
+            corpse_delays: [0, 10, 1, 2, 3, 3],
             drop_chance: [0; NUM_DROP_MONSTERS],
             drop_nouns: [[0xff; 10]; NUM_DROP_MONSTERS],
             fallback_weights: [15, 40, 30, 15],
@@ -292,6 +316,13 @@ impl CombatTables {
         let mut factions = [0u8; NUM_MONSTER_STATS];
         factions.copy_from_slice(&dg[FACTIONS_DS..FACTIONS_DS + NUM_MONSTER_STATS]);
 
+        let mut corpse_table = [(0u8, 1u8); NUM_CORPSE_TYPES];
+        for i in 0..NUM_CORPSE_TYPES {
+            corpse_table[i] = (dg[CORPSE_TABLE_DS + i * 2], dg[CORPSE_TABLE_DS + i * 2 + 1]);
+        }
+        let mut corpse_delays = [0u8; NUM_CORPSE_DELAYS];
+        corpse_delays.copy_from_slice(&dg[CORPSE_DELAYS_DS..CORPSE_DELAYS_DS + NUM_CORPSE_DELAYS]);
+
         let mut drop_chance = [0u8; NUM_DROP_MONSTERS];
         drop_chance.copy_from_slice(&dg[DROP_CHANCE_DS..DROP_CHANCE_DS + NUM_DROP_MONSTERS]);
 
@@ -321,7 +352,7 @@ impl CombatTables {
         let save_name_prompt = read_z(SAVE_NAME_PROMPT_DS, "Save Name: ");
         let empty_slot_label = read_z(EMPTY_SLOT_LABEL_DS, "...");
 
-        Ok(Self { warrior, wimp, factions, drop_chance, drop_nouns, fallback_weights, fallback_nouns, death_prompt, save_name_prompt, empty_slot_label })
+        Ok(Self { warrior, wimp, factions, corpse_table, corpse_delays, drop_chance, drop_nouns, fallback_weights, fallback_nouns, death_prompt, save_name_prompt, empty_slot_label })
     }
 
     #[inline]
@@ -370,6 +401,114 @@ impl CombatTables {
         };
         item_types.iter().position(|d| d.noun_idx == noun).map(|i| i as u8)
     }
+
+    /// Returns `(start_frame, frame_count)` for `corpse_anim_idx` from `DS:0x113e`.
+    #[inline]
+    pub fn corpse_spec(&self, corpse_anim_idx: u8) -> (usize, u8) {
+        let (start, count) = self.corpse_table.get(corpse_anim_idx as usize).copied().unwrap_or((0, 1));
+        (start as usize, count.max(1))
+    }
+
+    /// Returns tick delay for a given `frames_left` from `DS:0x114c`.
+    #[inline]
+    pub fn corpse_delay(&self, frames_left: u8) -> u8 {
+        self.corpse_delays.get(frames_left as usize).copied().unwrap_or(1)
+    }
+
+    /// Creates a new `CorpseAnim` starting at the species' death animation (`GAME.EXE` `0x07340..0x0738f`).
+    #[inline]
+    pub fn start_corpse_anim(&self, corpse_anim_idx: u8) -> CorpseAnim {
+        let (start_frame, count) = self.corpse_spec(corpse_anim_idx);
+        CorpseAnim { current_frame: start_frame, frames_left: count, tick_delay: self.corpse_delay(count) }
+    }
+}
+
+/// Active death/corpse animation state (`GAME.EXE` `active_state == 3`, `0x07340..0x073b5`).
+///
+/// Each frame stays visible for `corpse_delays[frames_left]` ticks (in original DOS: `[0, 10, 1, 2, 3, 3]`,
+/// so a 4-frame death plays frames quickly at delays 3, 2, 1 and lingers 10 ticks on the final corpse frame),
+/// after which the entity is removed (`active_state = 0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CorpseAnim {
+    pub current_frame: usize,
+    pub frames_left: u8,
+    pub tick_delay: u8,
+}
+
+impl CorpseAnim {
+    /// Advances the death animation by one combat tick (`GAME.EXE` `0x072e1` & `0x07392..0x073b5`).
+    /// Returns `true` while the corpse should remain visible, or `false` once the animation finishes
+    /// and the body should be removed.
+    pub fn step(&mut self, tables: &CombatTables) -> bool {
+        if self.frames_left == 0 {
+            return false;
+        }
+        if self.tick_delay > 0 {
+            self.tick_delay -= 1;
+            return true;
+        }
+        self.current_frame += 1;
+        self.frames_left -= 1;
+        self.tick_delay = tables.corpse_delay(self.frames_left);
+        self.frames_left > 0
+    }
+}
+
+/// Axis-aligned splash damage bounding box in world pixels (`GAME.EXE` `0x0dc17..0x0dc70`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplashBox {
+    pub x_min: i32,
+    pub x_max: i32,
+    pub y_min: i32,
+    pub y_max: i32,
+}
+
+/// Computes the world-pixel splash bounding box centered at `(cx, cy)` with `radius_px`,
+/// clamped to `0..=0x2000` (`GAME.EXE` `0x0dc17..0x0dc70`).
+#[inline]
+pub fn splash_box(cx: i32, cy: i32, radius_px: i32) -> SplashBox {
+    const MAP_MAX: i32 = 0x2000;
+    SplashBox { x_min: (cx - radius_px).max(0), x_max: (cx + radius_px).min(MAP_MAX), y_min: (cy - radius_px).max(0), y_max: (cy + radius_px).min(MAP_MAX) }
+}
+
+/// Returns `true` if an entity centered at `(ex, ey)` with half-extents `(half_w, half_h)`
+/// overlaps `box_` (`GAME.EXE` `0x0dce1` rect intersection).
+#[inline]
+pub fn splash_overlaps(box_: SplashBox, ex: i32, ey: i32, half_w: i32, half_h: i32) -> bool {
+    ex + half_w >= box_.x_min && ex - half_w <= box_.x_max && ey + half_h >= box_.y_min && ey - half_h <= box_.y_max
+}
+
+/// Exact `GAME.EXE` `0x0dc7c..0x0dd7d` + `0x0df10..0x0df62` splash damage calculation for
+/// bazooka (template 7) and grenade (template 8) explosions:
+/// - No distance falloff inside the splash box.
+/// - In Wimp Mode (`wimp_mode == true`), the player (`is_player == true`) is skipped completely.
+/// - In Warrior Mode, splash raw damage against the player is capped at `defense + 5`
+///   (so net damage to the player is at most 5 HP per explosion).
+/// - Against non-player targets, raw damage is capped at `defense + target_hp` (splash never overkills/pierces).
+/// - Standard armor deflection applies: if `capped <= defense`, returns `None`.
+#[inline]
+pub fn compute_splash_damage(raw_damage: i32, defense: i32, target_hp: i32, is_player: bool, wimp_mode: bool) -> Option<i32> {
+    if is_player && wimp_mode {
+        return None;
+    }
+    let cap = if is_player { defense + 5 } else { defense + target_hp.max(0) };
+    let capped = raw_damage.min(cap);
+    compute_damage(capped, defense)
+}
+
+/// Exact `GAME.EXE` `0x0df62..0x0dfe5` piercing/overkill continuation damage calculation:
+/// - Bazooka (template 7) never pierces (`0x0dfa1`).
+/// - If `net_damage = raw_damage - defense` exceeds `target_hp_before`, returns `Some(net_damage - target_hp_before)`
+///   so the cloned projectile continues along its remaining range with the leftover damage.
+/// - Returns `None` if deflected, non-lethal, zero leftover (despawns at `0x0e496`), or bazooka.
+#[inline]
+pub fn compute_overkill_pierce(raw_damage: i32, defense: i32, target_hp_before: i32, tmpl_idx: usize) -> Option<i32> {
+    if tmpl_idx == 7 {
+        return None;
+    }
+    let net = compute_damage(raw_damage, defense)?;
+    let leftover = net - target_hp_before.max(0);
+    (leftover > 0).then_some(leftover)
 }
 
 /// Default innate weapon `item_type` for each playable character:
@@ -532,5 +671,84 @@ mod tests {
         assert_eq!(dropped2, 0);
         assert_eq!(npcs[112].respawn_timer, -2);
         assert_eq!(story.entrance80_flag, 0xfe);
+    }
+
+    #[test]
+    fn splash_box_and_damage_rules_match_game_exe() {
+        // Radius 16 px centered at (100, 100) -> [84..=116] x [84..=116]
+        let b = splash_box(100, 100, 16);
+        assert_eq!(b, SplashBox { x_min: 84, x_max: 116, y_min: 84, y_max: 116 });
+        assert!(splash_overlaps(b, 100, 100, 11, 12));
+        assert!(splash_overlaps(b, 127, 100, 11, 12)); // 127 - 11 = 116 == x_max
+        assert!(!splash_overlaps(b, 128, 100, 11, 12)); // 128 - 11 = 117 > x_max
+
+        // Clamped at map edges
+        let edge = splash_box(4, 0x1ff8, 16);
+        assert_eq!(edge.x_min, 0);
+        assert_eq!(edge.y_max, 0x2000);
+
+        // Player skipped in Wimp Mode
+        assert_eq!(compute_splash_damage(30, 3, 20, true, true), None);
+        // Player capped at defense + 5 -> net 5 HP in Warrior Mode
+        assert_eq!(compute_splash_damage(30, 3, 20, true, false), Some(5));
+        // Deflected if raw_damage <= defense
+        assert_eq!(compute_splash_damage(3, 3, 20, true, false), None);
+        // Non-player capped at defense + hp (no overkill), full damage up to cap, no distance falloff
+        assert_eq!(compute_splash_damage(30, 4, 10, false, false), Some(10));
+        assert_eq!(compute_splash_damage(12, 4, 20, false, false), Some(8));
+        assert_eq!(compute_splash_damage(4, 4, 20, false, false), None);
+    }
+
+    #[test]
+    fn overkill_pierce_continuation_rules() {
+        // 20 dmg vs 4 armor -> 16 net; target has 10 HP -> 6 leftover continues
+        assert_eq!(compute_overkill_pierce(20, 4, 10, 6), Some(6));
+        // Exact lethal (14 dmg - 4 armor = 10 net == 10 HP) -> 0 leftover -> stops
+        assert_eq!(compute_overkill_pierce(14, 4, 10, 6), None);
+        // Non-lethal -> stops
+        assert_eq!(compute_overkill_pierce(10, 4, 10, 6), None);
+        // Deflected -> stops
+        assert_eq!(compute_overkill_pierce(4, 4, 10, 6), None);
+        // Bazooka (template 7) never pierces (GAME.EXE 0x0dfa1)
+        assert_eq!(compute_overkill_pierce(35, 0, 5, 7), None);
+    }
+
+    #[test]
+    fn corpse_anim_state_transitions() {
+        let tables = CombatTables::default();
+        // Type 0: start_frame=16, count=4, delays=[0, 10, 1, 2, 3, 3]
+        let mut anim = tables.start_corpse_anim(0);
+        assert_eq!(anim, CorpseAnim { current_frame: 16, frames_left: 4, tick_delay: 3 });
+
+        // Frame 16 stays for 3 countdown ticks + 1 advance tick
+        for _ in 0..3 {
+            assert!(anim.step(&tables));
+            assert_eq!(anim.current_frame, 16);
+        }
+        assert!(anim.step(&tables));
+        assert_eq!(anim, CorpseAnim { current_frame: 17, frames_left: 3, tick_delay: 2 });
+
+        // Frame 17: 2 countdown ticks + 1 advance
+        for _ in 0..2 {
+            assert!(anim.step(&tables));
+            assert_eq!(anim.current_frame, 17);
+        }
+        assert!(anim.step(&tables));
+        assert_eq!(anim, CorpseAnim { current_frame: 18, frames_left: 2, tick_delay: 1 });
+
+        // Frame 18: 1 countdown tick + 1 advance
+        assert!(anim.step(&tables));
+        assert_eq!(anim.current_frame, 18);
+        assert!(anim.step(&tables));
+        assert_eq!(anim, CorpseAnim { current_frame: 19, frames_left: 1, tick_delay: 10 });
+
+        // Final corpse frame 19 lingers for 10 ticks, then returns false (body removed)
+        for _ in 0..10 {
+            assert!(anim.step(&tables));
+            assert_eq!(anim.current_frame, 19);
+        }
+        assert!(!anim.step(&tables));
+        assert_eq!(anim.frames_left, 0);
+        assert!(!anim.step(&tables));
     }
 }

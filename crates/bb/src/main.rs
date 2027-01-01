@@ -2,6 +2,7 @@
 
 mod audio;
 mod intro;
+mod joystick;
 mod ui;
 
 use bb_assets::audio::{
@@ -9,8 +10,8 @@ use bb_assets::audio::{
     SFX_TELEPORT, SFX_WALL_HIT,
 };
 use bb_assets::combat::{
-    apply_npc_death, compute_damage, default_weapon_for_char, CombatTables, WeaponTemplate, VEXP_DEFLECT_FRAMES, VEXP_DEFLECT_SHAPE, VEXP_EXPLOSION_FRAMES, VEXP_EXPLOSION_SHAPE, VEXP_HIT_FRAMES,
-    VEXP_HIT_SHAPE,
+    apply_npc_death, compute_damage, compute_overkill_pierce, compute_splash_damage, default_weapon_for_char, splash_box, splash_overlaps, CombatTables, CorpseAnim, WeaponTemplate,
+    VEXP_DEFLECT_FRAMES, VEXP_DEFLECT_SHAPE, VEXP_EXPLOSION_FRAMES, VEXP_EXPLOSION_SHAPE, VEXP_HIT_FRAMES, VEXP_HIT_SHAPE,
 };
 use bb_assets::font::Font8x8;
 use bb_assets::gam::{DayPhase, GameState, ItemTemplateRaw, ItemTypeDef, NpcRecord, SaveStore, WorldItem, GAM_FILE_SIZE, MAX_SAVE_NAME_LEN, NUM_SAVE_SLOTS, NUM_WORLD_ITEMS, PHASE_TICKS_PER_CYCLE};
@@ -92,6 +93,8 @@ enum ActivePanel {
     Examine { selected: usize },
     Use { selected: usize },
     Options { selected: usize },
+    JoystickCalibrate,
+    JoystickIconMenu { selected: usize },
     SaveSlotSelect { selected: usize },
     SaveNameInput { slot: u8, name: String },
     LoadSlotSelect { selected: usize, from_title: bool },
@@ -534,7 +537,7 @@ struct LiveNpc {
     hostile: bool,
     attack_cooldown: u8,
     alive: bool,
-    corpse_ticks: u8,
+    corpse_anim: Option<CorpseAnim>,
 }
 
 #[derive(Clone, Debug)]
@@ -550,12 +553,13 @@ struct LiveMonster {
     hostile: bool,
     attack_cooldown: u8,
     alive: bool,
-    corpse_ticks: u8,
+    corpse_anim: Option<CorpseAnim>,
 }
 
 #[derive(Clone, Debug)]
 struct Projectile {
     from_player: bool,
+    tmpl_idx: usize,
     dir: Direction,
     px: i32,
     py: i32,
@@ -567,6 +571,9 @@ struct Projectile {
     raw_damage: i32,
     vmis_shape: Option<usize>,
     explosive: bool,
+    splash_radius: i32,
+    ignore_monster: Option<usize>,
+    ignore_npc: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -618,6 +625,10 @@ struct State {
     player_burst_left: u8,
     player_burst_tmpl: usize,
     player_attack_anim: u8,
+    player_corpse: Option<CorpseAnim>,
+    joystick_enabled: bool,
+    joystick_connected: bool,
+    settings_path: Option<PathBuf>,
     panel: ActivePanel,
     /// Page index for ActivePanel::Message and the inventory list.
     panel_page: usize,
@@ -689,6 +700,7 @@ impl State {
         self.player_attack_cooldown = 0;
         self.player_burst_left = 0;
         self.player_attack_anim = 0;
+        self.player_corpse = None;
         self.panel = ActivePanel::None;
         self.rebuild_npcs(assets);
         self.rebuild_monsters(assets);
@@ -723,6 +735,7 @@ impl State {
         let remaining_px = if tmpl.is_melee() { range_cells * CELL_SIZE as i32 + 6 } else { range_cells * CELL_SIZE as i32 + 16 };
         self.projectiles.push(Projectile {
             from_player,
+            tmpl_idx,
             dir,
             px: origin_px + ox as i32,
             py: origin_py + oy as i32,
@@ -734,6 +747,9 @@ impl State {
             raw_damage,
             vmis_shape: tmpl.vmis_shape(dir),
             explosive: WeaponTemplate::is_explosive(tmpl_idx),
+            splash_radius: if tmpl.has_splash() { tmpl.splash_radius as i32 } else { 0 },
+            ignore_monster: None,
+            ignore_npc: None,
         });
     }
 
@@ -782,12 +798,167 @@ impl State {
         }
     }
 
-    fn trigger_player_death(&mut self) {
+    fn trigger_player_death(&mut self, assets: &Assets, immediate_prompt: bool) {
         self.hp = 0;
         self.projectiles.clear();
         self.player_burst_left = 0;
-        self.panel = ActivePanel::PlayerDead { selected: 0 };
-        self.panel_page = 0;
+        if immediate_prompt {
+            self.player_corpse = None;
+            self.panel = ActivePanel::PlayerDead { selected: 0 };
+            self.panel_page = 0;
+        } else {
+            let cidx = assets.combat.player_stats(self.char_idx, self.wimp_mode).corpse_anim_idx;
+            self.player_corpse = Some(assets.combat.start_corpse_anim(cidx));
+        }
+    }
+
+    fn kill_monster(&mut self, mi: usize, assets: &Assets) {
+        let mtype = self.monsters[mi].monster_type;
+        let cidx = assets.combat.stats(mtype as usize, self.wimp_mode).corpse_anim_idx;
+        self.monsters[mi].alive = false;
+        self.monsters[mi].corpse_anim = Some(assets.combat.start_corpse_anim(cidx));
+        let (mx, my, ml) = (self.monsters[mi].cell_x as i16, self.monsters[mi].cell_y as i16, self.monsters[mi].layer);
+        let r1 = self.next_rand();
+        let r2 = self.next_rand();
+        let r3 = self.next_rand();
+        if let Some(drop_itype) = assets.combat.roll_monster_drop(mtype as usize, &self.item_types, r1, r2, r3) {
+            let dropped = WorldItem { owner: 0xff, flags_or_qty: 1, item_type: drop_itype, building_id: None, floor: 0, layer: ml, cell_x: mx, cell_y: my };
+            if let Some(free) = self.world_items.iter_mut().take(NUM_WORLD_ITEMS).find(|w| w.owner == 0xfe) {
+                *free = dropped;
+            } else {
+                self.world_items.push(dropped);
+            }
+        }
+    }
+
+    fn kill_npc(&mut self, ni: usize, assets: &Assets) {
+        let mt = self.npcs[ni].monster_type;
+        self.npcs[ni].alive = false;
+        self.npcs[ni].corpse_anim = mt.map(|m| {
+            let cidx = assets.combat.stats(m as usize, self.wimp_mode).corpse_anim_idx;
+            assets.combat.start_corpse_anim(cidx)
+        });
+        let npc_idx = self.npcs[ni].npc_idx;
+        let cx = self.npcs[ni].cell_x as i16;
+        let cy = self.npcs[ni].cell_y as i16;
+        let bld = self.npcs[ni].building_id;
+        let fl = self.npcs[ni].floor as u8;
+        let ly = self.npcs[ni].layer;
+        apply_npc_death(npc_idx, cx, cy, bld, fl, ly, self.char_idx, &mut self.npc_records, &mut self.world_items, &mut self.story);
+    }
+
+    /// Applies `GAME.EXE` `0x0dbd8..0x0ddec` splash damage for bazooka (7) and grenade (8) explosions.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_splash_damage(
+        &mut self,
+        assets: &Assets,
+        cx: i32,
+        cy: i32,
+        layer: u8,
+        building_id: Option<usize>,
+        floor: usize,
+        raw_damage: i32,
+        radius_px: i32,
+        from_player: bool,
+        skip_monster: Option<usize>,
+        skip_npc: Option<usize>,
+        skip_player: bool,
+    ) {
+        if radius_px <= 0 {
+            return;
+        }
+        let sbox = splash_box(cx, cy, radius_px);
+
+        // 1. Wilderness monsters in splash box
+        if building_id.is_none() {
+            let hit_monsters: Vec<usize> = self
+                .monsters
+                .iter()
+                .enumerate()
+                .filter_map(|(mi, m)| {
+                    if !m.alive || m.layer != layer || skip_monster == Some(mi) {
+                        return None;
+                    }
+                    let mx = m.cell_x * CELL_SIZE as i32 + 4;
+                    let my = m.cell_y * CELL_SIZE as i32 + 4;
+                    splash_overlaps(sbox, mx, my, 11, 12).then_some(mi)
+                })
+                .collect();
+            for mi in hit_monsters {
+                let mtype = self.monsters[mi].monster_type;
+                let def = assets.combat.stats(mtype as usize, self.wimp_mode).defense as i32;
+                let mx = self.monsters[mi].cell_x * CELL_SIZE as i32 + 4;
+                let my = self.monsters[mi].cell_y * CELL_SIZE as i32 + 4;
+                self.monsters[mi].hostile = true;
+                match compute_splash_damage(raw_damage, def, self.monsters[mi].hp, false, self.wimp_mode) {
+                    None => {
+                        self.spawn_explosion(mx, my, layer, None, 0, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                    }
+                    Some(dmg) => {
+                        self.monsters[mi].hp -= dmg;
+                        self.spawn_explosion(mx, my, layer, None, 0, VEXP_HIT_SHAPE, VEXP_HIT_FRAMES);
+                        if self.monsters[mi].hp <= 0 {
+                            self.kill_monster(mi, assets);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. NPCs in splash box
+        let hit_npcs: Vec<usize> = self
+            .npcs
+            .iter()
+            .enumerate()
+            .filter_map(|(ni, n)| {
+                if !n.alive || n.layer != layer || n.building_id != building_id || n.floor != floor || skip_npc == Some(ni) {
+                    return None;
+                }
+                let nx = n.cell_x * CELL_SIZE as i32 + 4;
+                let ny = n.cell_y * CELL_SIZE as i32 + 4;
+                splash_overlaps(sbox, nx, ny, 11, 12).then_some(ni)
+            })
+            .collect();
+        for ni in hit_npcs {
+            let mt = self.npcs[ni].monster_type;
+            let def = mt.map_or(0, |m| assets.combat.stats(m as usize, self.wimp_mode).defense as i32);
+            let nx = self.npcs[ni].cell_x * CELL_SIZE as i32 + 4;
+            let ny = self.npcs[ni].cell_y * CELL_SIZE as i32 + 4;
+            self.npcs[ni].hostile = true;
+            self.npcs[ni].pose_shape = 0;
+            if from_player {
+                let nlayer = self.npcs[ni].layer;
+                self.alert_npc_faction(assets, mt, nlayer);
+            }
+            match compute_splash_damage(raw_damage, def, self.npcs[ni].hp, false, self.wimp_mode) {
+                None => {
+                    self.spawn_explosion(nx, ny, layer, building_id, floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
+                }
+                Some(dmg) => {
+                    self.npcs[ni].hp -= dmg;
+                    self.spawn_explosion(nx, ny, layer, building_id, floor, VEXP_HIT_SHAPE, VEXP_HIT_FRAMES);
+                    if self.npcs[ni].hp <= 0 {
+                        self.kill_npc(ni, assets);
+                    }
+                }
+            }
+        }
+
+        // 3. Player in splash box (skipped in Wimp Mode; capped to 5 net HP in Warrior Mode)
+        if !skip_player && self.hp > 0 && self.player.layer == layer && self.player.building_id == building_id && self.player.floor == floor {
+            let p_px = self.player.cell_x * CELL_SIZE as i32 + 4;
+            let p_py = self.player.cell_y * CELL_SIZE as i32 + 4;
+            if splash_overlaps(sbox, p_px, p_py, 10, 11) {
+                let def = assets.combat.player_stats(self.char_idx, self.wimp_mode).defense as i32;
+                if let Some(dmg) = compute_splash_damage(raw_damage, def, self.hp, true, self.wimp_mode) {
+                    self.hp = (self.hp - dmg).max(0);
+                    self.spawn_explosion(p_px, p_py, layer, building_id, floor, VEXP_HIT_SHAPE, VEXP_HIT_FRAMES);
+                    if self.hp <= 0 {
+                        self.trigger_player_death(assets, false);
+                    }
+                }
+            }
+        }
     }
 
     fn projectile_hits_wall(&self, assets: &Assets, layer: u8, bld: Option<usize>, floor: usize, px: i32, py: i32) -> bool {
@@ -831,15 +1002,24 @@ impl State {
         }
         self.explosions.retain(|e| e.frame < e.max_frames);
 
-        // Decay corpse timers
+        // Step death / corpse animations (GAME.EXE active_state == 3, 0x07392..0x07557)
         for n in &mut self.npcs {
-            if !n.alive && n.corpse_ticks > 0 {
-                n.corpse_ticks -= 1;
+            if let Some(mut anim) = n.corpse_anim {
+                n.corpse_anim = if anim.step(&assets.combat) { Some(anim) } else { None };
             }
         }
         for m in &mut self.monsters {
-            if !m.alive && m.corpse_ticks > 0 {
-                m.corpse_ticks -= 1;
+            if let Some(mut anim) = m.corpse_anim {
+                m.corpse_anim = if anim.step(&assets.combat) { Some(anim) } else { None };
+            }
+        }
+        if let Some(mut anim) = self.player_corpse {
+            if anim.step(&assets.combat) {
+                self.player_corpse = Some(anim);
+            } else {
+                self.player_corpse = None;
+                self.panel = ActivePanel::PlayerDead { selected: 0 };
+                self.panel_page = 0;
             }
         }
 
@@ -869,6 +1049,9 @@ impl State {
                     let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
                     self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
                     self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_WALL_HIT });
+                    if proj.splash_radius > 0 {
+                        self.apply_splash_damage(assets, proj.px, proj.py, proj.layer, proj.building_id, proj.floor, proj.raw_damage, proj.splash_radius, proj.from_player, None, None, false);
+                    }
                     hit_done = true;
                     break;
                 }
@@ -879,7 +1062,7 @@ impl State {
                     if proj.building_id.is_none() {
                         let mut hit_m = None;
                         for (mi, m) in self.monsters.iter().enumerate() {
-                            if !m.alive || m.layer != proj.layer {
+                            if !m.alive || m.layer != proj.layer || proj.ignore_monster == Some(mi) {
                                 continue;
                             }
                             let mx = m.cell_x * CELL_SIZE as i32 + 4;
@@ -892,11 +1075,14 @@ impl State {
                         if let Some(mi) = hit_m {
                             let mtype = self.monsters[mi].monster_type;
                             let def = assets.combat.stats(mtype as usize, self.wimp_mode).defense as i32;
+                            let hp_before = self.monsters[mi].hp;
                             self.monsters[mi].hostile = true;
+                            let mut pierced_leftover = None;
                             match compute_damage(proj.raw_damage, def) {
                                 None => {
-                                    self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
-                                    self.queue_sfx(SFX_DEFLECT);
+                                    let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
+                                    self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                    self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_DEFLECT });
                                 }
                                 Some(dmg) => {
                                     self.monsters[mi].hp -= dmg;
@@ -904,32 +1090,43 @@ impl State {
                                     self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
                                     self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                     if self.monsters[mi].hp <= 0 {
-                                        self.monsters[mi].alive = false;
-                                        self.monsters[mi].corpse_ticks = 14;
-                                        let (mx, my, ml) = (self.monsters[mi].cell_x as i16, self.monsters[mi].cell_y as i16, self.monsters[mi].layer);
-                                        let r1 = self.next_rand();
-                                        let r2 = self.next_rand();
-                                        let r3 = self.next_rand();
-                                        if let Some(drop_itype) = assets.combat.roll_monster_drop(mtype as usize, &self.item_types, r1, r2, r3) {
-                                            let dropped = WorldItem { owner: 0xff, flags_or_qty: 1, item_type: drop_itype, building_id: None, floor: 0, layer: ml, cell_x: mx, cell_y: my };
-                                            if let Some(free) = self.world_items.iter_mut().take(NUM_WORLD_ITEMS).find(|w| w.owner == 0xfe) {
-                                                *free = dropped;
-                                            } else {
-                                                self.world_items.push(dropped);
-                                            }
+                                        self.kill_monster(mi, assets);
+                                        if !proj.explosive {
+                                            pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx);
                                         }
                                     }
                                 }
                             }
-                            hit_done = true;
-                            break;
+                            if proj.splash_radius > 0 {
+                                self.apply_splash_damage(
+                                    assets,
+                                    proj.px,
+                                    proj.py,
+                                    proj.layer,
+                                    proj.building_id,
+                                    proj.floor,
+                                    proj.raw_damage,
+                                    proj.splash_radius,
+                                    proj.from_player,
+                                    Some(mi),
+                                    None,
+                                    false,
+                                );
+                            }
+                            if let Some(leftover) = pierced_leftover {
+                                proj.raw_damage = leftover;
+                                proj.ignore_monster = Some(mi);
+                            } else {
+                                hit_done = true;
+                                break;
+                            }
                         }
                     }
 
                     // Check NPCs
                     let mut hit_n = None;
                     for (ni, n) in self.npcs.iter().enumerate() {
-                        if !n.alive || n.layer != proj.layer || n.building_id != proj.building_id || n.floor != proj.floor {
+                        if !n.alive || n.layer != proj.layer || n.building_id != proj.building_id || n.floor != proj.floor || proj.ignore_npc == Some(ni) {
                             continue;
                         }
                         let nx = n.cell_x * CELL_SIZE as i32 + 4;
@@ -942,14 +1139,17 @@ impl State {
                     if let Some(ni) = hit_n {
                         let mt = self.npcs[ni].monster_type;
                         let def = mt.map_or(0, |m| assets.combat.stats(m as usize, self.wimp_mode).defense as i32);
+                        let hp_before = self.npcs[ni].hp;
                         self.npcs[ni].hostile = true;
                         self.npcs[ni].pose_shape = 0;
                         let nlayer = self.npcs[ni].layer;
                         self.alert_npc_faction(assets, mt, nlayer);
+                        let mut pierced_leftover = None;
                         match compute_damage(proj.raw_damage, def) {
                             None => {
-                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
-                                self.queue_sfx(SFX_DEFLECT);
+                                let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_DEFLECT });
                             }
                             Some(dmg) => {
                                 self.npcs[ni].hp -= dmg;
@@ -957,29 +1157,33 @@ impl State {
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
                                 self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                 if self.npcs[ni].hp <= 0 {
-                                    self.npcs[ni].alive = false;
-                                    self.npcs[ni].corpse_ticks = 14;
-                                    let npc_idx = self.npcs[ni].npc_idx;
-                                    let cx = self.npcs[ni].cell_x as i16;
-                                    let cy = self.npcs[ni].cell_y as i16;
-                                    let bld = self.npcs[ni].building_id;
-                                    let fl = self.npcs[ni].floor as u8;
-                                    let ly = self.npcs[ni].layer;
-                                    apply_npc_death(npc_idx, cx, cy, bld, fl, ly, self.char_idx, &mut self.npc_records, &mut self.world_items, &mut self.story);
+                                    self.kill_npc(ni, assets);
+                                    if !proj.explosive {
+                                        pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx);
+                                    }
                                 }
                             }
                         }
-                        hit_done = true;
-                        break;
+                        if proj.splash_radius > 0 {
+                            self.apply_splash_damage(assets, proj.px, proj.py, proj.layer, proj.building_id, proj.floor, proj.raw_damage, proj.splash_radius, proj.from_player, None, Some(ni), false);
+                        }
+                        if let Some(leftover) = pierced_leftover {
+                            proj.raw_damage = leftover;
+                            proj.ignore_npc = Some(ni);
+                        } else {
+                            hit_done = true;
+                            break;
+                        }
                     }
-                } else if proj.layer == self.player.layer && proj.building_id == self.player.building_id && proj.floor == self.player.floor {
+                } else if self.hp > 0 && proj.layer == self.player.layer && proj.building_id == self.player.building_id && proj.floor == self.player.floor {
                     // Enemy projectile vs player
                     if (proj.px - p_px).abs() <= 10 && (proj.py - p_py).abs() <= 11 {
                         let def = assets.combat.player_stats(self.char_idx, self.wimp_mode).defense as i32;
                         match compute_damage(proj.raw_damage, def) {
                             None => {
-                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES);
-                                self.queue_sfx(SFX_DEFLECT);
+                                let (shape, frames) = if proj.explosive { (VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES) } else { (VEXP_DEFLECT_SHAPE, VEXP_DEFLECT_FRAMES) };
+                                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
+                                self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_DEFLECT });
                             }
                             Some(dmg) => {
                                 self.hp = (self.hp - dmg).max(0);
@@ -987,10 +1191,13 @@ impl State {
                                 self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, shape, frames);
                                 self.queue_sfx(if proj.explosive { SFX_EXPLOSION } else { SFX_HIT });
                                 if self.hp <= 0 {
-                                    self.trigger_player_death();
+                                    self.trigger_player_death(assets, false);
                                     return;
                                 }
                             }
+                        }
+                        if proj.splash_radius > 0 {
+                            self.apply_splash_damage(assets, proj.px, proj.py, proj.layer, proj.building_id, proj.floor, proj.raw_damage, proj.splash_radius, proj.from_player, None, None, true);
                         }
                         hit_done = true;
                         break;
@@ -1001,6 +1208,13 @@ impl State {
             proj.remaining_px -= total_step;
             if !hit_done && proj.remaining_px > 0 {
                 next_projs.push(proj);
+            } else if !hit_done && proj.remaining_px <= 0 && proj.tmpl_idx == 8 {
+                // Grenade (template 8) detonates at end of range (GAME.EXE 0x0e4a2..0x0e4b5)
+                self.spawn_explosion(proj.px, proj.py, proj.layer, proj.building_id, proj.floor, VEXP_EXPLOSION_SHAPE, VEXP_EXPLOSION_FRAMES);
+                self.queue_sfx(SFX_EXPLOSION);
+                if proj.splash_radius > 0 {
+                    self.apply_splash_damage(assets, proj.px, proj.py, proj.layer, proj.building_id, proj.floor, proj.raw_damage, proj.splash_radius, proj.from_player, None, None, false);
+                }
             }
         }
         self.projectiles = next_projs;
@@ -1362,11 +1576,23 @@ impl State {
                     *first = format!("{}{}", c.to_ascii_uppercase(), ch.as_str());
                 }
             }
+            if self.joystick_enabled {
+                if let Some(joy_line) = lines.get_mut(4) {
+                    *joy_line = "joystick: on".into();
+                }
+            }
             if !lines.is_empty() {
                 return lines;
             }
         }
-        vec!["Pause game".into(), "save game".into(), "load game".into(), if self.wimp_mode { "Warrior Mode".into() } else { "Wimp Mode".into() }, "use joystick".into(), "Quit".into()]
+        vec![
+            "Pause game".into(),
+            "save game".into(),
+            "load game".into(),
+            if self.wimp_mode { "Warrior Mode".into() } else { "Wimp Mode".into() },
+            if self.joystick_enabled { "joystick: on".into() } else { "use joystick".into() },
+            "Quit".into(),
+        ]
     }
 
     fn open_options(&mut self) {
@@ -1579,7 +1805,7 @@ impl State {
         self.rebuild_monsters(assets);
         self.sync_cam_to_player();
         if self.hp <= 0 {
-            self.trigger_player_death();
+            self.trigger_player_death(assets, false);
         }
         Ok(())
     }
@@ -1618,7 +1844,23 @@ impl State {
                 self.panel = ActivePanel::None;
             }
             4 => {
-                self.panel = ActivePanel::Message("Joystick not yet implemented.".into());
+                if self.joystick_enabled {
+                    self.joystick_enabled = false;
+                    if let Some(p) = &self.settings_path {
+                        let _ = joystick::save_joystick_enabled(p, false);
+                    }
+                    self.panel = ActivePanel::None;
+                    self.set_toast("JOYSTICK: OFF", 2);
+                } else if !self.joystick_connected {
+                    // GAME.EXE 0x011a2..0x011b8: MSG.C00 #34 when no joystick is detected
+                    let msg = assets.messages.format(joystick::MSG_NO_JOYSTICK, None).unwrap_or_else(|| "No joystick detected.".into());
+                    self.panel = ActivePanel::Message(msg);
+                    self.panel_page = 0;
+                } else {
+                    // GAME.EXE 0x011e9..0x0124e: MSG.C00 #35 calibration prompt
+                    self.panel = ActivePanel::JoystickCalibrate;
+                    self.panel_page = 0;
+                }
             }
             _ => {
                 self.should_quit = true;
@@ -1658,7 +1900,7 @@ impl State {
                 hostile: rec.faction == 2,
                 attack_cooldown: 0,
                 alive: true,
-                corpse_ticks: 0,
+                corpse_anim: None,
             });
         }
     }
@@ -1761,7 +2003,7 @@ impl State {
                         hostile: true,
                         attack_cooldown: 10,
                         alive: true,
-                        corpse_ticks: 0,
+                        corpse_anim: None,
                     });
                 }
             }
@@ -1855,7 +2097,7 @@ impl State {
                     self.queue_sfx(SFX_HAZARD_HIT);
                     self.set_debug(format!("HAZARD (-{dmg} HP)"), 2);
                     if self.hp <= 0 {
-                        self.trigger_player_death();
+                        self.trigger_player_death(assets, false);
                     }
                 } else {
                     self.queue_sfx(SFX_BUMP);
@@ -2178,6 +2420,16 @@ fn run_walk_script(script: &str, state: &mut State, assets: &Assets) -> Result<(
                     state.tick_world(assets);
                 }
             }
+            'q' => {
+                if let Some(def) = state.item_types.get_mut(count) {
+                    def.carried_qty = def.carried_qty.max(1);
+                    let tmpl_idx = def.template_idx as usize;
+                    if let Some(wt) = state.weapon_templates.get_mut(tmpl_idx) {
+                        wt.loaded_ammo = wt.loaded_ammo.max(5);
+                    }
+                    state.equipped_weapon = Some(count as u8);
+                }
+            }
             c => {
                 let dir = match c {
                     'n' | 'u' => Direction::North,
@@ -2235,7 +2487,7 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
     }
 
     for npc in &state.npcs {
-        if !npc.alive || npc.layer != state.player.layer || npc.building_id != state.player.building_id || npc.floor != state.player.floor {
+        if (!npc.alive && npc.corpse_anim.is_none()) || npc.layer != state.player.layer || npc.building_id != state.player.building_id || npc.floor != state.player.floor {
             continue;
         }
         let sx = clip_x + (npc.cell_x * CELL_SIZE as i32 + 4) - left;
@@ -2248,7 +2500,7 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
 
     if state.player.building_id.is_none() {
         for mon in &state.monsters {
-            if !mon.alive || mon.layer != state.player.layer {
+            if (!mon.alive && mon.corpse_anim.is_none()) || mon.layer != state.player.layer {
                 continue;
             }
             let sx = clip_x + (mon.cell_x * CELL_SIZE as i32 + 4) - left;
@@ -2267,22 +2519,33 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
         match item {
             SpriteDraw::Player { sx, sy } => {
                 if let Some(pc_tbl) = &assets.pcs[state.char_idx] {
-                    const WALK_SEQ: [usize; 4] = [0, 1, 2, 1];
-                    let frame = if state.player_attack_anim > 0 {
-                        0
-                    } else if state.player_moving_ticks > 0 {
-                        WALK_SEQ[state.step_frame % 4]
+                    let shape_idx = if let Some(ca) = state.player_corpse {
+                        ca.current_frame.min(pc_tbl.len().saturating_sub(1))
                     } else {
-                        1
+                        const WALK_SEQ: [usize; 4] = [0, 1, 2, 1];
+                        let frame = if state.player_attack_anim > 0 {
+                            0
+                        } else if state.player_moving_ticks > 0 {
+                            WALK_SEQ[state.step_frame % 4]
+                        } else {
+                            1
+                        };
+                        PLAYER_ANIM_SPEC.shape_index(state.facing, frame).min(pc_tbl.len().saturating_sub(1))
                     };
-                    let shape_idx = PLAYER_ANIM_SPEC.shape_index(state.facing, frame).min(pc_tbl.len().saturating_sub(1));
                     let _ = pc_tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
                 }
             }
             SpriteDraw::Npc { npc, sx, sy } => {
                 let Some(gam) = &assets.gam else { continue };
                 let rec = &gam.npcs[npc.npc_idx];
-                if npc.pose_shape != 0 {
+                if !npc.alive {
+                    if let (Some(ca), Some(m)) = (npc.corpse_anim, npc.monster_type) {
+                        if let Some(Some(tbl)) = assets.vmon.get(m as usize) {
+                            let shape_idx = ca.current_frame.min(tbl.len().saturating_sub(1));
+                            let _ = tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
+                        }
+                    }
+                } else if npc.pose_shape != 0 {
                     if let Some(tbl) = vpep_tbl {
                         let shape_idx = (npc.pose_shape as usize).min(tbl.len().saturating_sub(1));
                         let _ = tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
@@ -2303,8 +2566,16 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
             }
             SpriteDraw::Monster { mon, sx, sy } => {
                 if let Some(Some(tbl)) = assets.vmon.get(mon.monster_type as usize) {
-                    let spec = monster_anim_spec(mon.monster_type);
-                    let shape_idx = spec.shape_index(mon.facing, mon.anim_tick).min(tbl.len().saturating_sub(1));
+                    let shape_idx = if !mon.alive {
+                        if let Some(ca) = mon.corpse_anim {
+                            ca.current_frame.min(tbl.len().saturating_sub(1))
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        let spec = monster_anim_spec(mon.monster_type);
+                        spec.shape_index(mon.facing, mon.anim_tick).min(tbl.len().saturating_sub(1))
+                    };
                     let _ = tbl.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
                 }
             }
@@ -2406,6 +2677,37 @@ fn render_active_panel(assets: &Assets, state: &State, game_dir: &GameDir, rgb: 
             let prompt = assets.messages.format(15, None).unwrap_or_else(|| "Which game option?".into());
             let labels = state.options_labels(assets);
             ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, &prompt, &labels, *selected, t);
+        }
+        ActivePanel::JoystickCalibrate => {
+            let msg = assets.messages.format(joystick::MSG_CALIBRATE_JOYSTICK, None).unwrap_or_else(|| "Center joystick and press button. ESC to cancel.".into());
+            ui::draw_vwin_message_box(rgb, vwin, &assets.vpal, &assets.font, &msg, 0, t);
+        }
+        ActivePanel::JoystickIconMenu { selected } => {
+            let items: Vec<String> = joystick::ICON_BAR_LABELS.iter().map(|s| (*s).to_string()).collect();
+            if state.view == ViewLayout::Classic {
+                let ix = (joystick::ICON_BAR_X - 2).max(0) as usize;
+                let iy = (joystick::ICON_BAR_Y[(*selected).min(4)] - 8).max(0) as usize;
+                let iw = 20usize;
+                let ih = 16usize;
+                for x in ix..(ix + iw).min(SCREEN_W) {
+                    for &y in &[iy, (iy + ih).min(SCREEN_H - 1)] {
+                        let o = (y * SCREEN_W + x) * 3;
+                        rgb[o] = 255;
+                        rgb[o + 1] = 220;
+                        rgb[o + 2] = 64;
+                    }
+                }
+                for y in iy..(iy + ih).min(SCREEN_H) {
+                    for &x in &[ix, (ix + iw).min(SCREEN_W - 1)] {
+                        let o = (y * SCREEN_W + x) * 3;
+                        rgb[o] = 255;
+                        rgb[o + 1] = 220;
+                        rgb[o + 2] = 64;
+                    }
+                }
+            } else {
+                ui::draw_vwin_prompt_and_menu(rgb, vwin, &assets.vpal, &assets.font, "Action:", &items, *selected, t);
+            }
         }
         ActivePanel::SaveSlotSelect { selected } | ActivePanel::LoadSlotSelect { selected, .. } => {
             let prompt = assets.messages.format(196, None).unwrap_or_else(|| "Which game number?".into());
@@ -2708,6 +3010,41 @@ fn handle_panel_key(kc: Keycode, keymod: Mod, state: &mut State, assets: &Assets
             }
             _ => {}
         },
+        ActivePanel::JoystickCalibrate => {
+            if kc == Keycode::Escape {
+                state.joystick_enabled = false;
+                if let Some(p) = &state.settings_path {
+                    let _ = joystick::save_joystick_enabled(p, false);
+                }
+                state.panel = ActivePanel::None;
+                state.set_toast("JOYSTICK: OFF", 2);
+            }
+        }
+        ActivePanel::JoystickIconMenu { selected } => match kc {
+            Keycode::Escape => state.panel = ActivePanel::None,
+            Keycode::Up | Keycode::W => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            Keycode::Down | Keycode::S => {
+                if *selected + 1 < joystick::ICON_BAR_LABELS.len() {
+                    *selected += 1;
+                }
+            }
+            Keycode::Return | Keycode::Space => {
+                let sel = *selected;
+                state.panel = ActivePanel::None;
+                match sel {
+                    0 => state.open_talk(assets),
+                    1 => state.open_inventory(),
+                    2 => state.open_examine(assets),
+                    3 => state.open_use(assets),
+                    _ => state.open_options(),
+                }
+            }
+            _ => {}
+        },
         ActivePanel::Options { selected } => match kc {
             Keycode::Escape | Keycode::O => state.panel = ActivePanel::None,
             Keycode::Up | Keycode::W => {
@@ -2966,6 +3303,10 @@ fn run() -> Result<(), String> {
         player_burst_left: 0,
         player_burst_tmpl: 0,
         player_attack_anim: 0,
+        player_corpse: None,
+        joystick_enabled: audio::default_settings_path().as_deref().and_then(joystick::load_saved_joystick_enabled).unwrap_or(false),
+        joystick_connected: false,
+        settings_path: audio::default_settings_path(),
         panel: ActivePanel::None,
         panel_page: 0,
         equipped_weapon: start_equipped,
@@ -3044,7 +3385,7 @@ fn run() -> Result<(), String> {
     }
     state.rebuild_monsters(&assets);
     if state.hp <= 0 && state.mode == Mode::World {
-        state.trigger_player_death();
+        state.trigger_player_death(&assets, true);
     }
 
     if let Some(script) = &cli.walk_script {
@@ -3147,6 +3488,10 @@ fn run() -> Result<(), String> {
         state.set_toast(notice, 4);
     }
     let mut events = sdl.event_pump().map_err(|e| format!("SDL2 event pump failed: {e}"))?;
+    let mut joy_mgr = joystick::JoystickManager::init(&sdl);
+    state.joystick_connected = joy_mgr.is_connected();
+    let mut last_joy_menu_dir: Option<Direction> = None;
+    let mut last_joy_menu_step = Instant::now();
     let mut last_title = Instant::now();
     let mut last_step = Instant::now();
 
@@ -3154,6 +3499,73 @@ fn run() -> Result<(), String> {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => state.should_quit = true,
+                Event::ControllerDeviceAdded { which, .. } => {
+                    joy_mgr.on_controller_added(which);
+                    state.joystick_connected = joy_mgr.is_connected();
+                }
+                Event::ControllerDeviceRemoved { which, .. } => {
+                    joy_mgr.on_controller_removed(which);
+                    state.joystick_connected = joy_mgr.is_connected();
+                }
+                Event::JoyDeviceAdded { which, .. } => {
+                    joy_mgr.on_joy_added(which);
+                    state.joystick_connected = joy_mgr.is_connected();
+                }
+                Event::JoyDeviceRemoved { which, .. } => {
+                    joy_mgr.on_joy_removed(which);
+                    state.joystick_connected = joy_mgr.is_connected();
+                }
+                Event::ControllerAxisMotion { which, axis, value, .. } => {
+                    joy_mgr.on_controller_axis(which, axis, value);
+                }
+                Event::JoyAxisMotion { which, axis_idx, value, .. } => {
+                    joy_mgr.on_joy_axis(which, axis_idx, value);
+                }
+                Event::JoyHatMotion { which, hat_idx, state: hstate, .. } => {
+                    joy_mgr.on_joy_hat(which, hat_idx, hstate);
+                }
+                Event::ControllerButtonDown { which, button, .. } => {
+                    let act = joy_mgr.on_controller_button(which, button, true);
+                    if matches!(state.panel, ActivePanel::JoystickCalibrate) {
+                        if matches!(act, Some(joystick::JoyAction::Primary | joystick::JoyAction::Secondary | joystick::JoyAction::Get)) {
+                            joy_mgr.calibrate_center();
+                            state.joystick_enabled = true;
+                            if let Some(p) = &state.settings_path {
+                                let _ = joystick::save_joystick_enabled(p, true);
+                            }
+                            state.panel = ActivePanel::None;
+                            state.set_toast("JOYSTICK: ON", 2);
+                        }
+                    } else if state.joystick_enabled {
+                        if let Some(a) = act {
+                            handle_joy_action(a, &mut state, &assets, &game_dir);
+                        }
+                    }
+                }
+                Event::ControllerButtonUp { which, button, .. } => {
+                    let _ = joy_mgr.on_controller_button(which, button, false);
+                }
+                Event::JoyButtonDown { which, button_idx, .. } => {
+                    let act = joy_mgr.on_joy_button(which, button_idx, true);
+                    if matches!(state.panel, ActivePanel::JoystickCalibrate) {
+                        if matches!(act, Some(joystick::JoyAction::Primary | joystick::JoyAction::Secondary | joystick::JoyAction::Get)) {
+                            joy_mgr.calibrate_center();
+                            state.joystick_enabled = true;
+                            if let Some(p) = &state.settings_path {
+                                let _ = joystick::save_joystick_enabled(p, true);
+                            }
+                            state.panel = ActivePanel::None;
+                            state.set_toast("JOYSTICK: ON", 2);
+                        }
+                    } else if state.joystick_enabled {
+                        if let Some(a) = act {
+                            handle_joy_action(a, &mut state, &assets, &game_dir);
+                        }
+                    }
+                }
+                Event::JoyButtonUp { which, button_idx, .. } => {
+                    let _ = joy_mgr.on_joy_button(which, button_idx, false);
+                }
                 Event::KeyDown { keycode: Some(kc), keymod, repeat: false, .. } => {
                     let typing_name = matches!(state.panel, ActivePanel::SaveNameInput { .. });
                     if !typing_name && kc == Keycode::M && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
@@ -3390,6 +3802,8 @@ fn run() -> Result<(), String> {
                             Some(Direction::West)
                         } else if kb.is_scancode_pressed(Scancode::Right) || kb.is_scancode_pressed(Scancode::D) {
                             Some(Direction::East)
+                        } else if state.joystick_enabled {
+                            joy_mgr.current_direction()
                         } else {
                             None
                         };
@@ -3403,6 +3817,35 @@ fn run() -> Result<(), String> {
         } else if last_title.elapsed() >= Duration::from_millis(120) {
             state.title_tick = state.title_tick.wrapping_add(1);
             last_title = Instant::now();
+        }
+
+        // Joystick stick/D-pad navigation in menus & character select
+        if state.joystick_enabled {
+            let jdir = joy_mgr.current_direction();
+            let menu_active = state.mode == Mode::CharSelect || (state.mode == Mode::World && !matches!(state.panel, ActivePanel::None | ActivePanel::JoystickCalibrate));
+            if menu_active {
+                let trigger = jdir.is_some() && (jdir != last_joy_menu_dir || last_joy_menu_step.elapsed() >= Duration::from_millis(180));
+                if trigger {
+                    if let Some(d) = jdir {
+                        if state.mode == Mode::CharSelect {
+                            match d {
+                                Direction::West | Direction::North => state.char_select_cursor = (state.char_select_cursor + 2) % 3,
+                                Direction::East | Direction::South => state.char_select_cursor = (state.char_select_cursor + 1) % 3,
+                            }
+                        } else {
+                            let kc = match d {
+                                Direction::North => Keycode::Up,
+                                Direction::South => Keycode::Down,
+                                Direction::West => Keycode::Left,
+                                Direction::East => Keycode::Right,
+                            };
+                            handle_panel_key(kc, Mod::NOMOD, &mut state, &assets, &game_dir);
+                        }
+                        last_joy_menu_step = Instant::now();
+                    }
+                }
+            }
+            last_joy_menu_dir = jdir;
         }
 
         if let (Some(ae), Some(aa)) = (audio_engine.as_mut(), assets.audio.as_ref()) {
@@ -3430,6 +3873,92 @@ fn run() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn handle_joy_action(action: joystick::JoyAction, state: &mut State, assets: &Assets, game_dir: &GameDir) {
+    match state.mode {
+        Mode::Title => match action {
+            joystick::JoyAction::Primary => {
+                let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                if intro::on_menu(elapsed) {
+                    state.story_page = 0;
+                    state.story_dwells.clear();
+                    state.story_started = Instant::now();
+                    state.story_page_started = Instant::now();
+                    state.mode = Mode::StoryIntro;
+                } else {
+                    state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                }
+            }
+            joystick::JoyAction::Secondary => {
+                let elapsed = state.intro_started.elapsed().as_millis() as u32;
+                if !intro::on_menu(elapsed) {
+                    state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                } else if !matches!(state.panel, ActivePanel::None) {
+                    handle_panel_key(Keycode::Escape, Mod::NOMOD, state, assets, game_dir);
+                }
+            }
+            _ => {}
+        },
+        Mode::StoryIntro => {
+            let dwell = state.story_page_started.elapsed().as_millis() as u32;
+            state.story_dwells.push(dwell);
+            if state.story_page + 1 >= intro::story_page_count() {
+                state.char_select_cursor = state.char_idx;
+                state.mode = Mode::CharSelect;
+            } else {
+                state.story_page += 1;
+                state.story_page_started = Instant::now();
+            }
+        }
+        Mode::Ending => {
+            if state.story_page + 1 >= intro::ending_page_count() {
+                state.should_quit = true;
+            } else {
+                state.story_page += 1;
+            }
+        }
+        Mode::CharSelect => match action {
+            joystick::JoyAction::Primary => {
+                let (vpc_idx, _) = CHAR_SELECT_ORDER[state.char_select_cursor % 3];
+                state.char_idx = vpc_idx;
+                state.max_hp = assets.dialogue.max_hp_for_char(vpc_idx);
+                state.hp = state.max_hp;
+                state.reset_new_game(assets);
+                state.mode = Mode::World;
+            }
+            joystick::JoyAction::Secondary => {
+                state.intro_started = Instant::now() - Duration::from_millis(intro::MENU_START_MS as u64);
+                state.mode = Mode::Title;
+            }
+            _ => {}
+        },
+        Mode::TvTitle => {
+            if action == joystick::JoyAction::Primary {
+                state.mode = Mode::World;
+            }
+        }
+        Mode::World => {
+            if !matches!(state.panel, ActivePanel::None) {
+                match action {
+                    joystick::JoyAction::Primary => handle_panel_key(Keycode::Return, Mod::NOMOD, state, assets, game_dir),
+                    joystick::JoyAction::Secondary => handle_panel_key(Keycode::Escape, Mod::NOMOD, state, assets, game_dir),
+                    _ => {}
+                }
+            } else {
+                match action {
+                    joystick::JoyAction::Primary => state.player_attack(assets),
+                    joystick::JoyAction::Secondary => state.panel = ActivePanel::JoystickIconMenu { selected: 0 },
+                    joystick::JoyAction::Get => state.pickup_nearby_item(assets),
+                    joystick::JoyAction::Talk => state.open_talk(assets),
+                    joystick::JoyAction::Inventory => state.open_inventory(),
+                    joystick::JoyAction::Examine => state.open_examine(assets),
+                    joystick::JoyAction::Use => state.open_use(assets),
+                    joystick::JoyAction::Options => state.open_options(),
+                }
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {

@@ -333,6 +333,29 @@ fn combat_tables_and_death_hooks_match_game_exe() {
     bb_assets::combat::apply_npc_death(112, 10, 20, None, 0, 0, 0, &mut gam.npcs, &mut gam.world_items, &mut story);
     assert_eq!(story.entrance80_flag, 0xfe);
     assert_eq!(gam.npcs[112].respawn_timer, -2);
+
+    // Corpse animation table (DS:0x113e) and tick delays (DS:0x114c) loaded from GAME.EXE
+    assert_eq!(combat.corpse_table, [(16, 4), (20, 4), (12, 4), (8, 3), (18, 4), (56, 4), (0, 1)]);
+    assert_eq!(combat.corpse_delays, [0, 10, 1, 2, 3, 3]);
+
+    // Bazooka (7) and Grenade (8) have splash_type == 1 and splash_radius == 16 px; non-explosives do not.
+    let bazooka = bb_assets::combat::WeaponTemplate::from_raw(&gam.item_templates[7]);
+    let grenade = bb_assets::combat::WeaponTemplate::from_raw(&gam.item_templates[8]);
+    let rifle = bb_assets::combat::WeaponTemplate::from_raw(&gam.item_templates[6]);
+    assert!(bazooka.has_splash());
+    assert_eq!(bazooka.splash_radius, 30);
+    assert!(grenade.has_splash());
+    assert_eq!(grenade.splash_radius, 38);
+    assert!(!rifle.has_splash());
+
+    // Joystick MSG.C00 #34 (0x22) and #35 (0x23) load cleanly at runtime
+    let msgs = bb_assets::msg::MessageTable::load(&dir).expect("MSG.C00");
+    let no_joy = msgs.format(0x22, None).expect("MSG.C00 #34");
+    let cal_joy = msgs.format(0x23, None).expect("MSG.C00 #35");
+    assert!(!no_joy.is_empty());
+    assert!(!cal_joy.is_empty());
+    eprintln!("MSG.C00 #34: {no_joy:?}");
+    eprintln!("MSG.C00 #35: {cal_joy:?}");
 }
 
 #[test]
