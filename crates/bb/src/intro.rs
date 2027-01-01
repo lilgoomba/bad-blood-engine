@@ -590,3 +590,355 @@ mod story_tests {
         assert_eq!(resets, 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Ending (`BADB.EXE`, launched by `GAME.EXE` as `badb.exe STREBOR <char>` when
+// story event 8 fires: asking Equitus, dialogue NPC 75, for the latest news).
+// ---------------------------------------------------------------------------
+
+/// Pages in the ending, one narration paragraph each, ending with "THE END.".
+pub const ENDING_PAGE_COUNT: usize = 45;
+
+/// Story event that ends the game (`GAME.EXE` event dispatcher case 8 at `0x4a66`).
+pub const ENDING_EVENT: u16 = 8;
+
+#[derive(Clone, Copy)]
+enum EndOp {
+    /// Redraw the desert backdrop (`CREDITS1.SHP`).
+    Backdrop,
+    /// Draw an `END.SHP` shape at (x, y).
+    Draw(usize, i32, i32),
+    /// Draw the hero overlay: `END.SHP` shape `base + char`.
+    Hero(usize, i32, i32),
+    /// Draw the hero overlay: `END.SHP` shape `base + 2 * char`.
+    Hero2(usize, i32, i32),
+    /// Save the top picture panel (x 0x29..0x117, y 0x0a..0x61).
+    SavePanel,
+    /// Paste the saved panel with its top at y.
+    RestorePanel(i32),
+    /// Restore the picture without text.
+    ClearText,
+    /// Text cursor y for the next paragraph.
+    TextY(i32),
+    /// Text cursor x (8 normally, 0 on the final page).
+    TextX(i32),
+    /// Show ending paragraph.
+    Para(usize),
+    /// Wait for a key.
+    Wait,
+}
+
+const END_OPS: &[EndOp] = &[
+    EndOp::Backdrop,
+    EndOp::Draw(0, PANEL_X, PANEL_TOP),
+    EndOp::TextY(100),
+    EndOp::Para(0),
+    EndOp::Wait,
+    EndOp::Para(1),
+    EndOp::Wait,
+    EndOp::Para(2),
+    EndOp::Wait,
+    EndOp::Draw(1, PANEL_X, PANEL_TOP),
+    EndOp::Para(3),
+    EndOp::Wait,
+    EndOp::ClearText,
+    EndOp::Para(4),
+    EndOp::Wait,
+    EndOp::Para(5),
+    EndOp::Wait,
+    EndOp::Para(6),
+    EndOp::Wait,
+    EndOp::Draw(2, PANEL_X, PANEL_TOP),
+    EndOp::ClearText,
+    EndOp::Para(7),
+    EndOp::Wait,
+    EndOp::Para(8),
+    EndOp::Wait,
+    EndOp::Para(9),
+    EndOp::Wait,
+    EndOp::Draw(3, PANEL_X, PANEL_TOP),
+    EndOp::Hero(14, 0xa1, 0x26),
+    EndOp::ClearText,
+    EndOp::Para(10),
+    EndOp::Wait,
+    EndOp::Para(11),
+    EndOp::Wait,
+    EndOp::Para(12),
+    EndOp::Wait,
+    EndOp::Para(13),
+    EndOp::Wait,
+    EndOp::Backdrop,
+    EndOp::Draw(4, PANEL_X, 0x6e),
+    EndOp::Hero(17, 0x70, 0xaa),
+    EndOp::TextY(8),
+    EndOp::Para(14),
+    EndOp::Wait,
+    EndOp::Para(15),
+    EndOp::Wait,
+    EndOp::Para(16),
+    EndOp::Wait,
+    EndOp::Para(17),
+    EndOp::Wait,
+    EndOp::Para(18),
+    EndOp::Wait,
+    EndOp::Backdrop,
+    EndOp::Draw(5, PANEL_X, PANEL_TOP),
+    EndOp::TextY(100),
+    EndOp::ClearText,
+    EndOp::Para(19),
+    EndOp::Wait,
+    EndOp::Draw(6, PANEL_X, PANEL_TOP),
+    EndOp::Para(20),
+    EndOp::Wait,
+    EndOp::Draw(7, PANEL_X, PANEL_TOP),
+    EndOp::Para(21),
+    EndOp::Wait,
+    EndOp::SavePanel,
+    EndOp::Backdrop,
+    EndOp::RestorePanel(0x6e),
+    EndOp::TextY(8),
+    EndOp::Para(22),
+    EndOp::Wait,
+    EndOp::Para(23),
+    EndOp::Wait,
+    EndOp::Para(24),
+    EndOp::Wait,
+    EndOp::Para(25),
+    EndOp::Wait,
+    EndOp::Backdrop,
+    EndOp::Draw(8, PANEL_X, PANEL_TOP),
+    EndOp::Hero(20, 0x80, 0x3f),
+    EndOp::TextY(100),
+    EndOp::ClearText,
+    EndOp::Para(26),
+    EndOp::Wait,
+    EndOp::Para(27),
+    EndOp::Wait,
+    EndOp::Para(28),
+    EndOp::Wait,
+    EndOp::Draw(9, PANEL_X, PANEL_TOP),
+    EndOp::ClearText,
+    EndOp::Para(29),
+    EndOp::Wait,
+    EndOp::Para(30),
+    EndOp::Wait,
+    EndOp::Draw(10, PANEL_X, PANEL_TOP),
+    EndOp::ClearText,
+    EndOp::Para(31),
+    EndOp::Wait,
+    EndOp::Draw(11, PANEL_X, PANEL_TOP),
+    EndOp::Hero(23, 0x69, 0x5e),
+    EndOp::ClearText,
+    EndOp::Para(32),
+    EndOp::Wait,
+    EndOp::Draw(11, PANEL_X, PANEL_TOP),
+    EndOp::Draw(12, PANEL_X, PANEL_TOP),
+    EndOp::SavePanel,
+    EndOp::Hero2(26, 0x7b, 0x5f),
+    EndOp::Para(33),
+    EndOp::Wait,
+    EndOp::Para(34),
+    EndOp::Wait,
+    EndOp::ClearText,
+    EndOp::Para(35),
+    EndOp::Wait,
+    EndOp::Para(36),
+    EndOp::Wait,
+    EndOp::Para(37),
+    EndOp::Wait,
+    EndOp::RestorePanel(PANEL_TOP),
+    EndOp::Hero2(27, 0x7b, 0x5f),
+    EndOp::Para(38),
+    EndOp::Wait,
+    EndOp::RestorePanel(PANEL_TOP),
+    EndOp::Hero2(26, 0x7b, 0x5f),
+    EndOp::ClearText,
+    EndOp::Para(39),
+    EndOp::Wait,
+    EndOp::Para(40),
+    EndOp::Wait,
+    EndOp::Para(41),
+    EndOp::Wait,
+    EndOp::Backdrop,
+    EndOp::Draw(13, PANEL_X, 0x38),
+    EndOp::TextY(2),
+    EndOp::Para(42),
+    EndOp::Wait,
+    EndOp::TextY(0x94),
+    EndOp::Para(43),
+    EndOp::Wait,
+    EndOp::Backdrop,
+    EndOp::TextX(0),
+    EndOp::TextY(0x5a),
+    EndOp::Para(44),
+    EndOp::Wait,
+];
+
+#[derive(Clone, Copy)]
+struct EndText {
+    para: usize,
+    x: i32,
+    y: i32,
+}
+
+#[derive(Clone)]
+struct EndPage {
+    texts: Vec<EndText>,
+}
+
+fn ending_pages() -> Vec<EndPage> {
+    let mut pages = Vec::new();
+    let mut texts: Vec<EndText> = Vec::new();
+    let mut x = 8;
+    let mut y = 100;
+    for op in END_OPS {
+        match *op {
+            EndOp::ClearText | EndOp::Backdrop => texts.clear(),
+            EndOp::TextY(v) => y = v,
+            EndOp::TextX(v) => x = v,
+            EndOp::Para(p) => texts.push(EndText { para: p, x, y }),
+            EndOp::Wait => pages.push(EndPage { texts: texts.clone() }),
+            _ => {}
+        }
+    }
+    pages
+}
+
+pub fn ending_page_count() -> usize {
+    ending_pages().len()
+}
+
+pub struct EndingAssets<'a> {
+    pub end: Option<&'a ShapeTable>,
+    pub credits1: Option<&'a ShapeTable>,
+    pub intropal: &'a Palette,
+    pub font: Option<&'a bb_assets::font::IntroFont>,
+    pub text: &'a bb_assets::story::EndingText,
+    pub char_idx: usize,
+}
+
+const PANEL_RECT: (i32, i32, i32, i32) = (0x29, 0x0a, 0x117, 0x61);
+
+/// Renders ending pages by replaying the `BADB.EXE` ending script up to the page.
+pub struct EndingPlayback;
+
+impl EndingPlayback {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn copy_rect(src: &[u8], dst: &mut [u8], sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32) {
+        for row in 0..h {
+            for col in 0..w {
+                let (x0, y0, x1, y1) = (sx + col, sy + row, dx + col, dy + row);
+                if x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || x0 >= SCREEN_W as i32 || x1 >= SCREEN_W as i32 || y0 >= SCREEN_H as i32 || y1 >= SCREEN_H as i32 {
+                    continue;
+                }
+                let s = ((y0 as usize) * SCREEN_W + x0 as usize) * 3;
+                let d = ((y1 as usize) * SCREEN_W + x1 as usize) * 3;
+                dst[d..d + 3].copy_from_slice(&src[s..s + 3]);
+            }
+        }
+    }
+
+    fn draw(&self, assets: &EndingAssets<'_>, shape: usize, x: i32, y: i32, picture: &mut [u8]) {
+        if let Some(end) = assets.end {
+            let _ = end.blit_rgb(shape, assets.intropal, picture, SCREEN_W, SCREEN_H, x, y);
+        }
+    }
+
+    /// Build the picture for `page` and draw its narration.
+    pub fn render(&self, assets: &EndingAssets<'_>, page: usize, rgb: &mut [u8]) {
+        let page = page.min(ENDING_PAGE_COUNT - 1);
+        let ch = assets.char_idx.min(2);
+        let mut waits = 0;
+        let mut picture = vec![0; SCREEN_W * SCREEN_H * 3];
+        let mut saved = vec![0; SCREEN_W * SCREEN_H * 3];
+        for op in END_OPS {
+            match *op {
+                EndOp::Backdrop => {
+                    picture.fill(0);
+                    if let Some(bg) = assets.credits1 {
+                        let _ = bg.blit_rgb(0, assets.intropal, &mut picture, SCREEN_W, SCREEN_H, 0, 0);
+                    }
+                }
+                EndOp::Draw(shape, x, y) => self.draw(assets, shape, x, y, &mut picture),
+                EndOp::Hero(base, x, y) => self.draw(assets, base + ch, x, y, &mut picture),
+                EndOp::Hero2(base, x, y) => self.draw(assets, base + 2 * ch, x, y, &mut picture),
+                EndOp::SavePanel => {
+                    let (x0, y0, x1, y1) = PANEL_RECT;
+                    Self::copy_rect(&picture, &mut saved, x0, y0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+                }
+                EndOp::RestorePanel(top) => {
+                    let (x0, y0, x1, y1) = PANEL_RECT;
+                    Self::copy_rect(&saved, &mut picture, x0, y0, x0, top, x1 - x0 + 1, y1 - y0 + 1);
+                }
+                EndOp::Wait => {
+                    if waits == page {
+                        break;
+                    }
+                    waits += 1;
+                }
+                EndOp::ClearText | EndOp::TextY(_) | EndOp::TextX(_) | EndOp::Para(_) => {}
+            }
+        }
+        rgb.copy_from_slice(&picture);
+
+        let pages = ending_pages();
+        let Some(scene) = pages.get(page) else { return };
+        let Some(font) = assets.font else { return };
+        let names: [&[u8]; 3] = [b"Dekker", b"Varigg", b"Jakka"];
+        // Paragraphs that share a start y flow downward; a new start y begins a new block.
+        let mut groups: Vec<(i32, i32, Vec<usize>)> = Vec::new();
+        for t in &scene.texts {
+            match groups.last_mut() {
+                Some((x, y, list)) if *y == t.y && *x == t.x => list.push(t.para),
+                _ => groups.push((t.x, t.y, vec![t.para])),
+            }
+        }
+        for (x, y, list) in groups {
+            let mut cy = y;
+            for p in list {
+                let text = assets.text.paragraph(p, names[ch]);
+                cy = draw_paragraph_at(rgb, font, &text, assets.intropal.rgb[72], x, cy);
+            }
+        }
+    }
+}
+
+/// Like `ui::draw_intro_paragraph`, but with a configurable left margin.
+fn draw_paragraph_at(rgb: &mut [u8], font: &bb_assets::font::IntroFont, text: &[u8], color: [u8; 3], left: i32, top: i32) -> i32 {
+    if left == 8 {
+        return crate::ui::draw_intro_paragraph(rgb, font, text, color, top);
+    }
+    // Final page: draw the single line starting at x = 0, matching the cursor set by BADB.EXE.
+    let mut x = left;
+    for &c in text {
+        if c == b'\n' {
+            continue;
+        }
+        crate::ui::blit_intro_glyph(rgb, font, c, x, top, color);
+        x += font.width(c) as i32;
+    }
+    top + font.height as i32
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+
+    #[test]
+    fn ending_has_forty_five_pages() {
+        assert_eq!(ending_page_count(), ENDING_PAGE_COUNT);
+        let pages = ending_pages();
+        assert_eq!(pages[0].texts.iter().map(|t| t.para).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(pages[2].texts.iter().map(|t| t.para).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(pages[3].texts.iter().map(|t| t.para).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        assert_eq!(pages[4].texts.iter().map(|t| t.para).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(pages[44].texts[0].para, 44);
+        assert_eq!(pages[44].texts[0].y, 0x5a);
+        assert_eq!(pages[42].texts.len(), 1);
+        assert_eq!(pages[43].texts.len(), 2);
+        assert_eq!(pages[14].texts[0].y, 8);
+    }
+}

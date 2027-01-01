@@ -34,6 +34,7 @@ const LAYER_NAMES: [&str; 3] = ["OVERWORLD (C00)", "CRATER (C01)", "UNDERGROUND 
 enum Mode {
     Title,
     StoryIntro,
+    Ending,
     CharSelect,
     TvTitle,
     World,
@@ -168,10 +169,11 @@ fn parse_cli() -> Result<Cli, String> {
                 cli.mode = match m.as_str() {
                     "title" => Mode::Title,
                     "story-intro" | "story" => Mode::StoryIntro,
+                    "ending" | "end" => Mode::Ending,
                     "charselect" | "char" => Mode::CharSelect,
                     "tv" => Mode::TvTitle,
                     "world" => Mode::World,
-                    _ => return Err(format!("unknown --mode '{m}' (expected title, story-intro, charselect, tv, or world)")),
+                    _ => return Err(format!("unknown --mode '{m}' (expected title, story-intro, ending, charselect, tv, or world)")),
                 };
             }
             "--panel" => {
@@ -291,7 +293,7 @@ fn print_help() {
     println!("USAGE: bb [OPTIONS]");
     println!("  --game-dir <PATH>            Path to Bad Blood DOS folder (or set BB_GAME_DIR)");
     println!("  --save-dir <PATH>            Directory for writable GAM.00x saves (default: XDG data dir)");
-    println!("  --mode title|story-intro|charselect|tv|world  Initial view mode (default: title)");
+    println!("  --mode title|story-intro|ending|charselect|tv|world  Initial view mode (default: title)");
     println!("  --panel talk|inventory|examine|use|options  Open HUD panel immediately");
     println!("  --save 0|1|2|99              GAM slot to load (default: 99 new game)");
     println!("  --map 0|1|2                  Override starting map layer");
@@ -362,6 +364,8 @@ struct Assets {
     intro_font: Option<bb_assets::font::IntroFont>,
     char_select_prompt: Vec<u8>,
     story_text: bb_assets::story::StoryText,
+    end_shapes: Option<ShapeTable>,
+    ending_text: bb_assets::story::EndingText,
     tv_title: ShapeTable,
     vbot: Option<ShapeTable>,
     vwin: Option<VWinTiles>,
@@ -397,6 +401,8 @@ impl Assets {
         let badb = dir.read_file("BADB.EXE").ok();
         let char_select_prompt = badb.as_deref().map(extract_char_select_prompt).unwrap_or_default();
         let story_text = badb.as_deref().map(bb_assets::story::StoryText::from_badb).unwrap_or_default();
+        let ending_text = badb.as_deref().map(bb_assets::story::EndingText::from_badb).unwrap_or_default();
+        let end_shapes = dir.read_file("END.SHP").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let tv_title = ShapeTable::from_lzw(&dir.read_file("VBBB.C00")?)?;
         let vbot = dir.read_file("VBOT.C00").ok().and_then(|b| ShapeTable::from_lzw(&b).ok());
         let vwin = VWinTiles::load(dir).ok();
@@ -441,6 +447,8 @@ impl Assets {
             intro_font,
             char_select_prompt,
             story_text,
+            end_shapes,
+            ending_text,
             tv_title,
             vbot,
             vwin,
@@ -581,6 +589,8 @@ struct State {
     /// Time spent on each completed story page, used to replay accumulated fire.
     story_dwells: Vec<u32>,
     story_page_started: Instant,
+    /// Set when story event 8 fires; the ending starts once the dialogue closes.
+    ending_pending: bool,
     /// Debug-only status message (collision notices, etc.; hidden unless `show_debug` is true).
     debug_msg: String,
     debug_until: Instant,
@@ -1062,6 +1072,9 @@ impl State {
                         if let Some((_, unlock, event)) = chosen {
                             if let Some(ev) = event {
                                 self.story.apply_event(ev);
+                                if ev == intro::ENDING_EVENT {
+                                    self.ending_pending = true;
+                                }
                             }
                             if let Some(u) = unlock {
                                 self.unlock_topic(u as usize);
@@ -1074,6 +1087,9 @@ impl State {
                         if let Some(r) = rule {
                             if let Some(ev) = r.event_id {
                                 self.story.apply_event(ev);
+                                if ev == intro::ENDING_EVENT {
+                                    self.ending_pending = true;
+                                }
                             }
                             if r.forget_topic {
                                 self.known_topics.retain(|&t| t != *tid);
@@ -2356,6 +2372,17 @@ fn render_frame(assets: &Assets, state: &State, game_dir: &GameDir, rgb: &mut [u
             }
             playback.compose(&story_assets, state.story_page, rgb);
         }
+        Mode::Ending => {
+            let ending_assets = intro::EndingAssets {
+                end: assets.end_shapes.as_ref(),
+                credits1: assets.credits1.as_ref(),
+                intropal: &assets.intropal,
+                font: assets.intro_font.as_ref(),
+                text: &assets.ending_text,
+                char_idx: state.char_idx,
+            };
+            intro::EndingPlayback::new().render(&ending_assets, state.story_page, rgb);
+        }
         Mode::CharSelect => {
             ui::render_char_select(rgb, assets.credits1.as_ref(), assets.intro.as_ref(), &assets.intropal, assets.intro_font.as_ref(), &assets.char_select_prompt, state.char_select_cursor);
         }
@@ -2854,10 +2881,11 @@ fn run() -> Result<(), String> {
         title_tick: 0,
         intro_started: Instant::now(),
         intro_ms_override: cli.intro_ms,
-        story_page: cli.story_page.min(intro::STORY_PAGE_COUNT - 1),
+        story_page: cli.story_page.min(if cli.mode == Mode::Ending { intro::ending_page_count() } else { intro::STORY_PAGE_COUNT } - 1),
         story_started: Instant::now(),
         story_dwells: Vec::new(),
         story_page_started: Instant::now(),
+        ending_pending: false,
         debug_msg: String::new(),
         debug_until: Instant::now(),
         should_quit: false,
@@ -2983,6 +3011,7 @@ fn run() -> Result<(), String> {
             match state.mode {
                 Mode::Title => "title",
                 Mode::StoryIntro => "story-intro",
+                Mode::Ending => "ending",
                 Mode::CharSelect => "charselect",
                 Mode::TvTitle => "tv",
                 Mode::World => "world",
@@ -3067,6 +3096,16 @@ fn run() -> Result<(), String> {
                         } else {
                             state.story_page += 1;
                             state.story_page_started = Instant::now();
+                        }
+                    }
+                    Mode::Ending => {
+                        // Any key advances one page; after "THE END." the original returns to DOS.
+                        let _ = kc;
+                        if state.story_page + 1 >= intro::ending_page_count() {
+                            // BADB.EXE calls exit(0) after the last page.
+                            state.should_quit = true;
+                        } else {
+                            state.story_page += 1;
                         }
                     }
                     Mode::TvTitle => match kc {
@@ -3177,6 +3216,13 @@ fn run() -> Result<(), String> {
                 },
                 _ => {}
             }
+        }
+
+        if state.ending_pending && state.mode == Mode::World && matches!(state.panel, ActivePanel::None) {
+            // Event 8: GAME.EXE spawns `badb.exe STREBOR <char>`, which plays the ending.
+            state.ending_pending = false;
+            state.story_page = 0;
+            state.mode = Mode::Ending;
         }
 
         if state.mode == Mode::World {

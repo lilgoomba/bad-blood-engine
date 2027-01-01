@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.16 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.17 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -23,6 +23,7 @@ An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, M
 - **`bb`** (main SDL2 engine front-end):
   - Opens a resizable integer-scaled SDL2 window (320×200 logical resolution)
   - Plays the `BADB.EXE` attract sequence: Origin logo (`CREDITS.SHP`), farm and sunset (`TITLE0.SHP`), Bad Blood logo (`CREDITS1.SHP`), desert credits (`TITLE1.SHP` overlays plus `CREDITS.SHP` text), then the Begin/Continue menu. Palettes are `TITLEPAL.VGA` and `INTROPAL.VGA`, converted from the VGA DAC the way `BADB.EXE` loads them. The invented "PRESS ENTER TO BEGIN" overlay is gone. Any key during the attract jumps to the menu; `1`, `Enter`, or `Space` on the menu starts the story intro, then character select. Any key advances one story page, including Esc. `--intro-ms N` freezes the sequence at N milliseconds for screenshots.
+  - Plays the ending sequence after the win condition. Asking Equitus (dialogue NPC 75) for the latest news raises story event 8; once that conversation closes, `GAME.EXE` would relaunch `BADB.EXE` as `badb.exe STREBOR <character>`. The engine plays the same ending itself: 45 pages, one narration paragraph each, from `BADB.EXE`, with pictures from `END.SHP` (32 shapes) over the `CREDITS1.SHP` desert, `INTROPAL.VGA`, and the `BADBLOOD.SET` font. The hero shown in the scenes follows the chosen character, and `%s` in the narration is replaced by that character's name. Any key advances one page. After the last page, `THE END.`, a key quits, as the original returns to DOS. `--mode ending --story-page N` shows one ending page (0..44); `--char` selects the hero.
   - Populux TV gameplay view with the `VBOT.C00` bottle HP meter. This classic framed view is the default.
   - Optional frameless full-view + HUD mode (`H`, or start with `--full-view`): removes the Populux TV frame so the map fills the whole 320×200 screen, with a compact HUD overlay showing the original health bottle in the bottom-right corner and the character, time of day, and readied weapon in the top-left corner. `H` switches back to the classic frame, including while a window is open. In this mode the bottle is drawn at half size (about 25×72 logical pixels) and tucked into the bottom-right corner, 4 pixels from the right and bottom edges; the classic frame keeps its original full-size bottle. The Options menu is unchanged. Debug overlays are off by default and toggled only with `F3` or `--debug`, not from Options.
   - Optional transparent text boxes (`B`, or start with `--transparent-ui`): the `VWIN.C00` windows (Talk, Inventory, Examine, Use, Options, and message popups) keep their riveted border, but the stone fill becomes a dark semi-transparent layer (about 62% black) over the live game view, with light `FON.C00` text and a brighter red selection and `more...` prompt. Off by default, so the original opaque windows are unchanged.
@@ -70,7 +71,7 @@ The engine never ships original game files. Unless you pass `--game-dir <path>`,
 6. The executable's own directory
 7. `~/.local/share/bad-blood-engine/gamedata`
 
-For example, if `bad-blood-engine-0.1.0-alpha.16-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
+For example, if `bad-blood-engine-0.1.0-alpha.17-x86_64.AppImage` is in `~/games`, put your DOS files in `~/games/badblood/` or `~/games/gamedata/`. File names inside the folder are matched case-insensitively. If nothing is found, the error lists every location that was searched.
 
 ### Controls (`bb`)
 
@@ -97,7 +98,7 @@ For example, if `bad-blood-engine-0.1.0-alpha.16-x86_64.AppImage` is in `~/games
 
 ## Packaging
 
-- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.16 packaging/build-appimage.sh`
+- **Linux AppImage (alpha):** `VERSION=0.1.0-alpha.17 packaging/build-appimage.sh`
 - **Portable Windows x64 ZIP (deferred until beta):** manual `workflow_dispatch` via `.github/workflows/windows-portable.yml`
 
 ## License

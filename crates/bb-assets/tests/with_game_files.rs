@@ -483,3 +483,38 @@ fn decodes_story_intro_assets() {
     assert!(!text.paragraph(0).is_empty());
     assert!(!text.paragraph(29).is_empty());
 }
+
+#[test]
+fn decodes_ending_assets_and_win_event() {
+    let Some(dir) = game_dir() else { return };
+
+    let manifest = bb_assets::story::parse_intro_con(&dir.read_file("INTRO.CON").unwrap());
+    let end = manifest.iter().find(|e| e.name == "end").expect("INTRO.CON lists end");
+    assert_eq!(end.shapes, 32);
+    let shapes = ShapeTable::from_lzw(&dir.read_file("END.SHP").unwrap()).unwrap();
+    assert_eq!(shapes.len(), 32);
+    let panel = shapes.decode(0).unwrap();
+    assert_eq!((panel.width, panel.height), (239, 88));
+    for i in 0..32 {
+        assert!(shapes.decode(i).is_ok(), "END.SHP shape {i}");
+    }
+
+    let text = bb_assets::story::EndingText::from_badb(&dir.read_file("BADB.EXE").unwrap());
+    assert_eq!(text.paragraphs.len(), bb_assets::story::ENDING_PARAGRAPHS);
+    assert!(text.paragraph(0, b"Dekker").starts_with(b"    A hume"));
+    assert_eq!(text.paragraph(44, b"Dekker").trim_ascii(), b"THE END.");
+    let named = text.paragraph(4, b"Varigg");
+    assert!(named.windows(6).any(|w| w == b"Varigg"));
+    assert!(!named.windows(2).any(|w| w == b"%s"));
+    let named = text.paragraph(32, b"Jakka");
+    assert!(named.windows(5).any(|w| w == b"Jakka"));
+
+    // Asking Equitus (dialogue NPC 75) for the latest news raises event 8 for every hero.
+    let db = bb_assets::msg::DialogueDb::load(&dir).unwrap();
+    for c in 0..3 {
+        assert_eq!(db.npcs[75].mission_by_char[c].2, Some(8));
+    }
+    let with_ending: Vec<usize> =
+        db.npcs.iter().enumerate().filter(|(_, n)| n.mission_by_char.iter().any(|m| m.2 == Some(8)) || n.topics.iter().any(|t| t.event_id == Some(8))).map(|(i, _)| i).collect();
+    assert_eq!(with_ending, vec![75]);
+}

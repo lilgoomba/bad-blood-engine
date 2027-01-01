@@ -55,6 +55,67 @@ impl StoryText {
     }
 }
 
+/// Paragraphs of the ending narration in `BADB.EXE`, stored right after the
+/// `end.shp` filename. Two paragraphs contain `%s`, replaced by the hero's name.
+#[derive(Clone, Debug, Default)]
+pub struct EndingText {
+    pub paragraphs: Vec<Vec<u8>>,
+}
+
+/// Number of ending paragraphs, including the final "THE END." page.
+pub const ENDING_PARAGRAPHS: usize = 45;
+
+impl EndingText {
+    /// Extracts the ending paragraphs from the user's `BADB.EXE`.
+    pub fn from_badb(badb: &[u8]) -> Self {
+        let Some(anchor) = badb.windows(10).position(|w| w == b"A hume sit") else {
+            return Self::default();
+        };
+        let mut start = anchor;
+        while start > 0 && badb[start - 1] != 0 {
+            start -= 1;
+        }
+        let mut paragraphs = Vec::new();
+        let mut current: Vec<u8> = Vec::new();
+        let mut p = start;
+        while p < badb.len() {
+            let end = badb[p..].iter().position(|&b| b == 0).map(|i| p + i).unwrap_or(badb.len());
+            let frag = &badb[p..end];
+            if frag.is_empty() || !frag.iter().all(|&b| b == b'\n' || b == b'%' || (0x20..0x7f).contains(&b)) {
+                break;
+            }
+            if let Some(mark) = frag.windows(2).position(|w| w == b"%P") {
+                current.extend_from_slice(&frag[..mark]);
+                paragraphs.push(std::mem::take(&mut current));
+                if paragraphs.len() >= ENDING_PARAGRAPHS {
+                    break;
+                }
+            } else {
+                current.extend_from_slice(frag);
+            }
+            p = end + 1;
+        }
+        Self { paragraphs }
+    }
+
+    /// Paragraph `index`, with `%s` replaced by the player character's name.
+    pub fn paragraph(&self, index: usize, name: &[u8]) -> Vec<u8> {
+        let raw = self.paragraphs.get(index).map(Vec::as_slice).unwrap_or(&[]);
+        let mut out = Vec::with_capacity(raw.len() + name.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'%' && raw.get(i + 1) == Some(&b's') {
+                out.extend_from_slice(name);
+                i += 2;
+            } else {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+}
+
 /// One entry in the plaintext INTRO.CON shape manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntroManifestEntry {

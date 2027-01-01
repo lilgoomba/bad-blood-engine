@@ -396,7 +396,7 @@ pub fn draw_intro_paragraph(rgb: &mut [u8], font: &IntroFont, text: &[u8], color
     y
 }
 
-fn blit_intro_glyph(rgb: &mut [u8], font: &IntroFont, ch: u8, x: i32, y: i32, color: [u8; 3]) {
+pub(crate) fn blit_intro_glyph(rgb: &mut [u8], font: &IntroFont, ch: u8, x: i32, y: i32, color: [u8; 3]) {
     let w = font.width(ch);
     for gy in 0..font.height {
         for gx in 0..w {
