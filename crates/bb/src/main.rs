@@ -7,7 +7,7 @@ mod ui;
 
 use bb_assets::audio::{
     AudioAssets, MusicDevice, MusicTrack, SFX_BEEP, SFX_BUMP, SFX_DEFLECT, SFX_DOOR_SWITCH, SFX_EXPLOSION, SFX_HAZARD_HIT, SFX_HIT, SFX_PICKUP, SFX_STAIRS, SFX_STEP_INDOOR, SFX_STEP_OUTDOOR,
-    SFX_TELEPORT, SFX_WALL_HIT,
+    SFX_STEP_WATER, SFX_TELEPORT, SFX_WALL_HIT,
 };
 use bb_assets::combat::{
     apply_npc_death, compute_damage, compute_overkill_pierce, compute_splash_damage, default_weapon_for_char, splash_box, splash_overlaps, CombatTables, CorpseAnim, WeaponTemplate,
@@ -22,7 +22,7 @@ use bb_assets::map::{terrain, WorldMap, CELL_SIZE, MAP_PIXELS};
 use bb_assets::msg::{DialogueDb, MessageTable, VWinTiles};
 use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
-use bb_assets::world::{collides_with_entity, step_delta, try_step, try_step_story, BuildingData, Direction, InitialState, PlayerPos, StepOutcome, StoryState};
+use bb_assets::world::{collides_with_entity, step_delta, try_step, try_step_boat, use_bote, BoteUse, BuildingData, Direction, InitialState, PlayerPos, StepOutcome, StoryState};
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Mod, Scancode};
 use sdl2::pixels::PixelFormatEnum;
@@ -381,6 +381,17 @@ fn print_help() {
     println!("  ESC            Close panel / Quit");
 }
 
+/// Reads a NUL-terminated string from the user's `GAME.EXE` DGROUP (file offset `0x15770`).
+fn exe_string(dir: &GameDir, ds: usize) -> String {
+    let Ok(exe) = dir.read_file("GAME.EXE") else { return String::new() };
+    let start = 0x15770 + ds;
+    if start >= exe.len() {
+        return String::new();
+    }
+    let end = exe[start..].iter().position(|&b| b == 0).map_or(exe.len(), |n| start + n);
+    String::from_utf8_lossy(&exe[start..end]).into_owned()
+}
+
 /// Loads the character-select prompt from the user's `BADB.EXE`.
 /// Embedded NUL separators are dropped; the text ends at the `%P` marker.
 fn extract_char_select_prompt(badb: &[u8]) -> Vec<u8> {
@@ -395,6 +406,10 @@ fn extract_char_select_prompt(badb: &[u8]) -> Vec<u8> {
 }
 
 struct Assets {
+    /// `GAME.EXE` `DS:0x5cb` "No Water Near".
+    bote_no_water: String,
+    /// `GAME.EXE` `DS:0x5be` "No Land Near".
+    bote_no_land: String,
     vpal: Palette,
     tpal: Palette,
     intropal: Palette,
@@ -508,6 +523,8 @@ impl Assets {
             pcs,
             vpep,
             vobj,
+            bote_no_water: exe_string(dir, 0x5cb),
+            bote_no_land: exe_string(dir, 0x5be),
             vmis,
             vexp,
             vmon,
@@ -1480,6 +1497,27 @@ impl State {
         }
     }
 
+    /// Uses the bote (`GAME.EXE` `0x02f18..0x02fd2`). Boarding needs water within 2 cells
+    /// outdoors; leaving needs plain land within 2 cells. The player is not moved and the
+    /// bote stays in the inventory.
+    fn use_bote_item(&mut self, item_type: u8, assets: &Assets) {
+        let text = match use_bote(&self.player, &self.maps, &assets.buildings, self.on_boat) {
+            BoteUse::Boarded => {
+                self.on_boat = true;
+                let id = self.item_types.get(item_type as usize).map_or(0, |d| d.use_msg_id as usize);
+                assets.messages.format(id, None).unwrap_or_default()
+            }
+            BoteUse::Left => {
+                self.on_boat = false;
+                let id = self.item_types.get(item_type as usize).map_or(0, |d| u16::from_le_bytes(d.unknown_tail) as usize);
+                assets.messages.format(id, None).unwrap_or_default()
+            }
+            BoteUse::NoWaterNear => assets.bote_no_water.clone(),
+            BoteUse::NoLandNear => assets.bote_no_land.clone(),
+        };
+        self.panel = ActivePanel::Message(text);
+    }
+
     fn use_carried_item(&mut self, list_idx: usize, assets: &Assets) {
         let carried = self.carried_items(assets);
         let Some(&(item_type, _, _)) = carried.get(list_idx) else { return };
@@ -1520,6 +1558,11 @@ impl State {
                 self.panel = if msg.is_empty() { ActivePanel::None } else { ActivePanel::Message(msg) };
             }
             _ => {
+                // Bote (noun 0x31): board near water, leave near land (GAME.EXE 0x02f18).
+                if def.noun_idx == bb_assets::world::BOTE_NOUN {
+                    self.use_bote_item(item_type, assets);
+                    return;
+                }
                 // Rope (noun 0x3a) used inside zone 5 activates that underground portal.
                 if def.noun_idx == 0x3a {
                     let p = self.player;
@@ -2052,7 +2095,7 @@ impl State {
         }
 
         let prev_layer = self.player.layer;
-        let outcome = try_step_story(&mut self.player, dir, &self.maps, &assets.buildings, Some(&self.story));
+        let outcome = try_step_boat(&mut self.player, dir, &self.maps, &assets.buildings, Some(&self.story), self.on_boat);
         self.sync_cam_to_player();
         if self.player.layer != prev_layer {
             self.rebuild_monsters(assets);
@@ -2061,7 +2104,13 @@ impl State {
             StepOutcome::Moved => {
                 self.step_frame = self.step_frame.wrapping_add(1);
                 if self.step_frame % 2 == 1 {
-                    self.queue_sfx(if self.player.building_id.is_some() { SFX_STEP_INDOOR } else { SFX_STEP_OUTDOOR });
+                    self.queue_sfx(if self.on_boat {
+                        SFX_STEP_WATER
+                    } else if self.player.building_id.is_some() {
+                        SFX_STEP_INDOOR
+                    } else {
+                        SFX_STEP_OUTDOOR
+                    });
                 }
             }
             StepOutcome::EnteredBuilding(id) => {
@@ -2473,7 +2522,18 @@ fn render_world_entities(assets: &Assets, state: &State, rgb: &mut [u8], left: i
             if sx < clip_x - 24 || sx > clip_x + clip_w + 24 || sy < clip_y - 24 || sy > clip_y + clip_h + 24 {
                 continue;
             }
-            let shape_idx = (item.item_type as usize).min(vobj.len().saturating_sub(1));
+            // VOBJ shape index is item type `+1` (GAME.EXE 0x0ccd9), e.g. the bote is shape 6.
+            let shape_idx = state.item_types.get(item.item_type as usize).map_or(item.item_type as usize, |d| d.unknown_01 as usize).min(vobj.len().saturating_sub(1));
+            let _ = vobj.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
+        }
+    }
+
+    // Aboard the bote: VOBJ shape `facing + 6` under the player (GAME.EXE 0x0ccf2..0x0cd65).
+    if state.on_boat && !state.free_cam {
+        if let Some(vobj) = &assets.vobj {
+            let shape_idx = (state.facing as usize + 6).min(vobj.len().saturating_sub(1));
+            let sx = clip_x + (state.player.cell_x * CELL_SIZE as i32 + 4) - left;
+            let sy = clip_y + (state.player.cell_y * CELL_SIZE as i32 + 4) - top;
             let _ = vobj.blit_rgb_clipped(shape_idx, &assets.vpal, rgb, SCREEN_W, SCREEN_H, sx, sy, clip_x, clip_y, clip_w, clip_h);
         }
     }

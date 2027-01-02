@@ -500,6 +500,17 @@ pub fn try_step(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], build
 
 /// Like [`try_step`], but applies story portal gating and key/lock rules when `story` is present.
 pub fn try_step_story(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], buildings: &BuildingData, story: Option<&StoryState>) -> StepOutcome {
+    try_step_full(pos, dir, maps, buildings, story, false)
+}
+
+/// Like [`try_step_story`], but with the player aboard the bote (`DS:0x77ce`).
+/// `GAME.EXE` `0x039b5..0x039e1`: water (`TYPE == 0x40`) is passable only aboard, and
+/// while aboard a cell whose terrain word is exactly `0` (plain land) blocks.
+pub fn try_step_boat(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], buildings: &BuildingData, story: Option<&StoryState>, on_boat: bool) -> StepOutcome {
+    try_step_full(pos, dir, maps, buildings, story, on_boat)
+}
+
+fn try_step_full(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3], buildings: &BuildingData, story: Option<&StoryState>, on_boat: bool) -> StepOutcome {
     let map = &maps[pos.layer as usize];
     let overlay = pos.building_id.and_then(|id| buildings.hut(id)).map(|h| h.overlay(pos.floor));
 
@@ -546,7 +557,14 @@ pub fn try_step_story(pos: &mut PlayerPos, dir: Direction, maps: &[WorldMap; 3],
         if dmg > 0 {
             return StepOutcome::Blocked { flags, hazard_damage: dmg };
         }
-        if terrain::blocks_foot(flags) {
+        if on_boat {
+            if (flags & (terrain::SOLID | terrain::IMPASSABLE)) != 0 {
+                return StepOutcome::Blocked { flags, hazard_damage: 0 };
+            }
+            if (flags & terrain::WATER) == 0 && flags == 0 {
+                return StepOutcome::Blocked { flags, hazard_damage: 0 };
+            }
+        } else if terrain::blocks_foot(flags) {
             return StepOutcome::Blocked { flags, hazard_damage: 0 };
         }
 
@@ -661,6 +679,52 @@ fn read_u16(buf: &[u8], off: usize) -> u16 {
 
 fn read_i16(buf: &[u8], off: usize) -> i16 {
     i16::from_le_bytes([buf[off], buf[off + 1]])
+}
+
+/// Bote item noun (`GAME.EXE` use switch noun `0x31`, item type 29).
+pub const BOTE_NOUN: u16 = 0x31;
+
+/// Result of using the bote (`GAME.EXE` `0x02f18..0x02fd2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoteUse {
+    /// Boarded: `on_boat` becomes 1, show item type `+13` message.
+    Boarded,
+    /// Left the bote: `on_boat` becomes 0, show item type `+15` message.
+    Left,
+    /// Not aboard and no water (`TYPE == 0x40`) within 2 cells, or indoors: "No Water Near".
+    NoWaterNear,
+    /// Aboard and no plain land (`TYPE == 0`) within 2 cells: "No Land Near".
+    NoLandNear,
+}
+
+/// `GAME.EXE` `0x0300d`: scans the 5x5 cell window centered on `(cx, cy)` (y outer, x inner)
+/// for a terrain word exactly equal to `want`.
+pub fn terrain_exact_near(pos: &PlayerPos, maps: &[WorldMap; 3], buildings: &BuildingData, want: u16) -> bool {
+    let map = &maps[pos.layer as usize];
+    let overlay = pos.building_id.and_then(|id| buildings.hut(id)).map(|h| h.overlay(pos.floor));
+    for y in (pos.cell_y - 2)..=(pos.cell_y + 2) {
+        for x in (pos.cell_x - 2)..=(pos.cell_x + 2) {
+            if map.cell_type_at(x, y, overlay.as_ref()) == Some(want) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Applies the bote use rules. The player is not moved; only the aboard flag changes.
+pub fn use_bote(pos: &PlayerPos, maps: &[WorldMap; 3], buildings: &BuildingData, on_boat: bool) -> BoteUse {
+    if on_boat {
+        if terrain_exact_near(pos, maps, buildings, 0) {
+            BoteUse::Left
+        } else {
+            BoteUse::NoLandNear
+        }
+    } else if pos.building_id.is_none() && terrain_exact_near(pos, maps, buildings, terrain::WATER) {
+        BoteUse::Boarded
+    } else {
+        BoteUse::NoWaterNear
+    }
 }
 
 #[cfg(test)]

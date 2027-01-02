@@ -607,3 +607,93 @@ fn decodes_and_renders_audio_assets() {
         assert!(peak > 500, "SFX {sfx_id} should be audible, peak={peak}");
     }
 }
+
+#[test]
+fn bote_boarding_water_movement_and_disembarking() {
+    use bb_assets::map::terrain;
+    use bb_assets::world::{try_step_boat, use_bote, BoteUse};
+    let Some(dir) = game_dir() else { return };
+    let maps = [WorldMap::load(&dir, 0).unwrap(), WorldMap::load(&dir, 1).unwrap(), WorldMap::load(&dir, 2).unwrap()];
+    let buildings = BuildingData::load(&dir).unwrap();
+    let flags = |x: i32, y: i32| maps[0].cell_type_at(x, y, None).unwrap_or(0xffff);
+
+    // Find a shore: a plain-land cell with water (TYPE == 0x40) within 2 cells, outdoors.
+    let mut shore = None;
+    'outer: for y in 4..1020 {
+        for x in 4..1020 {
+            if flags(x, y) != 0 {
+                continue;
+            }
+            let mut near_water = false;
+            for yy in y - 2..=y + 2 {
+                for xx in x - 2..=x + 2 {
+                    if flags(xx, yy) == terrain::WATER {
+                        near_water = true;
+                    }
+                }
+            }
+            if near_water {
+                shore = Some((x, y));
+                break 'outer;
+            }
+        }
+    }
+    let (sx, sy) = shore.expect("a shore cell");
+    let shore_pos = PlayerPos { layer: 0, cell_x: sx, cell_y: sy, building_id: None, floor: 0 };
+
+    // Boarding near water; failing far from water.
+    assert_eq!(use_bote(&shore_pos, &maps, &buildings, false), BoteUse::Boarded);
+    // Leaving from the shore (plain land within 2 cells).
+    assert_eq!(use_bote(&shore_pos, &maps, &buildings, true), BoteUse::Left);
+    let inland = PlayerPos { layer: 0, cell_x: 777, cell_y: 390, building_id: Some(4), floor: 0 };
+    assert_eq!(use_bote(&inland, &maps, &buildings, false), BoteUse::NoWaterNear, "indoors cannot board");
+
+    // On foot, water blocks; aboard, water is passable and plain land blocks.
+    let dirs = [Direction::North, Direction::East, Direction::South, Direction::West];
+    let mut checked_water = 0;
+    let mut checked_land = 0;
+    for y in 4..1020 {
+        for x in 4..1020 {
+            let p = PlayerPos { layer: 0, cell_x: x, cell_y: y, building_id: None, floor: 0 };
+            for d in dirs {
+                let mut a = p;
+                let foot = try_step_boat(&mut a, d, &maps, &buildings, None, false);
+                let mut b = p;
+                let boat = try_step_boat(&mut b, d, &maps, &buildings, None, true);
+                if matches!(foot, StepOutcome::Blocked { flags, hazard_damage: 0 } if flags & terrain::WATER != 0 && flags & (terrain::SOLID | terrain::IMPASSABLE) == 0) {
+                    // Water blocked on foot. Aboard it may pass unless the other probe cell is plain land.
+                    if boat == StepOutcome::Moved {
+                        checked_water += 1;
+                    }
+                }
+                if foot == StepOutcome::Moved && matches!(boat, StepOutcome::Blocked { flags: 0, .. }) {
+                    checked_land += 1;
+                }
+                if foot == StepOutcome::Moved {
+                    // Boat never enters a plain land cell: if it moved, destination probes are not both land? checked separately
+                }
+            }
+        }
+        if checked_water > 20 && checked_land > 20 {
+            break;
+        }
+    }
+    assert!(checked_water > 0, "bote can move onto water");
+    assert!(checked_land > 0, "bote cannot move onto plain land");
+
+    // Deep water: aboard with no land within 2 cells cannot disembark.
+    let mut deep = None;
+    'deep: for y in 4..1020 {
+        for x in 4..1020 {
+            if flags(x, y) != terrain::WATER {
+                continue;
+            }
+            let p = PlayerPos { layer: 0, cell_x: x, cell_y: y, building_id: None, floor: 0 };
+            if use_bote(&p, &maps, &buildings, true) == BoteUse::NoLandNear {
+                deep = Some(p);
+                break 'deep;
+            }
+        }
+    }
+    assert!(deep.is_some(), "open water has no land within 2 cells");
+}

@@ -108,7 +108,7 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 | --- | --- | --- | --- |
 | `+0` | 16 B | `DS:0x7deb` | Null-terminated save slot name (`"Start"` in `GAM.000..002`, zeroed in `GAM.099`) |
 | `+16` | 612 B | `DS:0x97ac` | 36 × 17-byte item-type definitions (indexed by `WorldItem.item_type`: `+0` category, `+2` template index, `+5` `u16` `DS:0x59ed` noun index, `+7` `u16` max carry qty, `+9` `u16` player carried qty, `+11` `u16` `MSG.C00` examine message ID) |
-| `+628` | 1,570 B | `DS:0x7dfb` | 157 × 10-byte world/inventory item instances (`owner` `0xff`=ground/`0xfe`=removed, `flags`, `item_type` `0..35` -> `VOBJ.C00`, `i8 building_id`, `u8 floor`, `u8 layer`, `i16 cell_x`, `i16 cell_y`) |
+| `+628` | 1,570 B | `DS:0x7dfb` | 157 × 10-byte world/inventory item instances (`owner` `0xff`=ground/`0xfe`=removed, `flags`, `item_type` `0..35`; the `VOBJ.C00` shape is the item type `+1` byte, `i8 building_id`, `u8 floor`, `u8 layer`, `i16 cell_x`, `i16 cell_y`) |
 | `+2198` | 1,131 B | `DS:0x404e` | 29 × 39-byte item/weapon/gear templates (individual combat fields deferred to Phase 3) |
 | `+3333` | 2 B | `DS:0x777c` | Playable character index (`0`=Vartak, `1`=Jak, `2`=Dekker) |
 | `+3335` | 1,488 B | `DS:0x842d` | 16 × 93-byte active entity slots (slot 0 = player: `+0` active, `+6` X, `+8` Y, `+10` building, `+12` floor, `+0x0e` monster_type, `+0x0f` sprite_mode, `+0x18` npc_id, `+0x19` attitude, `+0x34` facing, `+0x3e` HP, `+0x57` layer) |
@@ -205,3 +205,15 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - **`SND.000`** (5,441 bytes uncompressed): 16-byte header (`len`, `entry=0x10`) followed by a 16-bit PC speaker procedural SFX driver (`CS:0000 = file 0x10`).
   - Programs PIT channel 0 to `0x13b1` (`236.695 Hz`), chaining to BIOS `INT 08h` every 13th tick (`18.2 Hz`).
   - Contains 39 SFX table entries at `CS:0x00bb` (`0..38`, 8 bytes each) targeting 4 priority channels (`ch 0` highest to `ch 3` lowest). Each stage is a 44-byte (`0x2c`) descriptor driving PIT channel 2 frequency sweeps, wavetable pitch modulation, random jitter from `CS:0x047c`, silence gaps, loops, and chained next-stage pointers.
+
+## Watercraft (the bote)
+
+- The only watercraft is the inventory item "a bote": item type 29, noun `0x31`, `VOBJ.C00` shape 6 (item type `+1`). In `GAM.099` it is world item 15, carried by NPC roster entry 8, and it drops where that NPC dies.
+- Use handler `GAME.EXE` `0x02f18` (use switch noun `0x31`):
+  - Not aboard: outdoors (`building == -1`) and some cell in the 5x5 window around the player has terrain exactly `0x40` -> `DS:0x77ce = 1`, message item type `+13` (`MSG.C00` 31). Otherwise `DS:0x5cb`.
+  - Aboard: some cell in that window has terrain exactly `0` -> `DS:0x77ce = 0`, message item type `+15` (`MSG.C00` 32). Otherwise `DS:0x5be`.
+  - The player position is not changed and the item quantity is not reduced.
+- Movement `0x039b5..0x039e1`: on foot, water blocks. Aboard, water is passable, and a probe cell with terrain `0` blocks. Solid, impassable, and hazard cells still block.
+- Drawing `0x0ccf2`: while aboard, `VOBJ.C00` shape `facing + 6` (facing `0..3`) is drawn at the player position before the player sprite.
+- Step sound `0x026a4`: aboard, `SND.000` effect 2.
+- Save: `DS:0x77ce` is the `u16` at `GAM+5863`.
