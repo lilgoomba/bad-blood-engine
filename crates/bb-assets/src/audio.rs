@@ -11,7 +11,7 @@
 //! - **MIDI channel maps (`*.MID`)**: parsed for Roland MT-32 metadata inspection.
 
 use crate::gamedir::GameDir;
-use crate::gm::{GmPlayer, GmSoundFont};
+use crate::gm::{GmMode, GmPlayer, GmSoundFont};
 use crate::lzw;
 use crate::mt32::{Mt32Player, Mt32RomSet};
 use crate::opl2::Opl2Chip;
@@ -1753,12 +1753,20 @@ impl MusicPlayer {
         Ok(Self::Gm(Box::new(GmPlayer::new(sf, sample_rate)?)))
     }
 
+    /// MT-32 sound-alike: the embedded CC0 MT-32-layout SoundFont, no ROMs needed.
+    pub fn new_mt32_soundalike(sample_rate: u32) -> std::result::Result<Self, String> {
+        Ok(Self::Gm(Box::new(GmPlayer::new_mt32_soundalike(sample_rate)?)))
+    }
+
     pub fn device(&self) -> MusicDevice {
         match self {
             MusicPlayer::Adlib(_) => MusicDevice::Adlib,
             MusicPlayer::Tandy(_) => MusicDevice::Tandy,
             MusicPlayer::Mt32(_) => MusicDevice::Mt32,
-            MusicPlayer::Gm(_) => MusicDevice::Gm,
+            MusicPlayer::Gm(p) => match p.mode() {
+                GmMode::GeneralMidi => MusicDevice::Gm,
+                GmMode::Mt32SoundAlike => MusicDevice::Mt32,
+            },
         }
     }
 

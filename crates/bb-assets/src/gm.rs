@@ -197,6 +197,11 @@ impl GmSoundFont {
     /// Loads a `.sf2` file from disk.
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("failed to read SoundFont {}: {e}", path.display()))?;
+        Self::from_bytes(bytes, path.to_path_buf())
+    }
+
+    /// Parses SoundFont bytes already in memory (used for the embedded MT-32 sound-alike bank).
+    pub fn from_bytes(bytes: Vec<u8>, path: PathBuf) -> Result<Self, String> {
         let mut cur = Cursor::new(bytes);
         let font = SoundFont::new(&mut cur).map_err(|e| format!("invalid SoundFont {}: {e}", path.display()))?;
         Ok(Self { path: path.to_path_buf(), font: Arc::new(font) })
@@ -224,7 +229,37 @@ impl GmSoundFont {
 
 /// Live General MIDI player combining `Mt32Sequencer` (`MDRV.C03`), MT-32 -> GM
 /// patch translation, and `rustysynth::Synthesizer`.
+/// Which instrument convention a [`GmPlayer`] uses.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GmMode {
+    /// Plain General MIDI: MT-32 program numbers translated with [`MT32_TO_GM_PROGRAM`],
+    /// rhythm notes mapped to the GM drum kit, SoundFont defaults for effects.
+    GeneralMidi,
+    /// MT-32 sound-alike: the SoundFont's bank 0 holds the MT-32's own (pre-GM) program
+    /// order and bank 128 the MT-32 rhythm layout, so programs and rhythm notes are sent
+    /// unchanged. Tuned output gain and reverb send approximate the MT-32's default
+    /// reverb (Room, time 5, level 3).
+    Mt32SoundAlike,
+}
+
+/// Output gain of the MT-32 sound-alike, matching the real MT-32's loudness.
+pub const MT32_SOUNDALIKE_GAIN: f32 = 1.6;
+/// CC 91 (reverb send) for every channel of the MT-32 sound-alike (GM default is 40).
+pub const MT32_SOUNDALIKE_REVERB_SEND: i32 = 80;
+/// CC 93 (chorus send) for the MT-32 sound-alike. The MT-32 has no chorus.
+pub const MT32_SOUNDALIKE_CHORUS_SEND: i32 = 0;
+
+/// The embedded MT-32 sound-alike SoundFont: a subset of "MT Retro Dreams" by
+/// Yingchun Soul (CC0 1.0), keeping the MT-32 programs and rhythm keys Bad Blood uses.
+pub const MT32_SOUNDALIKE_SF2: &[u8] = include_bytes!("../soundfonts/mt32_soundalike.sf2");
+
+/// Loads the embedded MT-32 sound-alike SoundFont.
+pub fn load_mt32_soundalike_font() -> Result<GmSoundFont, String> {
+    GmSoundFont::from_bytes(MT32_SOUNDALIKE_SF2.to_vec(), PathBuf::from("<embedded mt32_soundalike.sf2>"))
+}
+
 pub struct GmPlayer {
+    mode: GmMode,
     seq: Mt32Sequencer,
     synth: Synthesizer,
     sample_rate: f64,
@@ -236,10 +271,35 @@ pub struct GmPlayer {
 
 impl GmPlayer {
     pub fn new(sf: &GmSoundFont, sample_rate: u32) -> Result<Self, String> {
+        Self::with_mode(sf, sample_rate, GmMode::GeneralMidi)
+    }
+
+    /// Creates a player that renders the MT-32 sound-alike from the embedded bank.
+    pub fn new_mt32_soundalike(sample_rate: u32) -> Result<Self, String> {
+        let sf = load_mt32_soundalike_font()?;
+        Self::with_mode(&sf, sample_rate, GmMode::Mt32SoundAlike)
+    }
+
+    pub fn with_mode(sf: &GmSoundFont, sample_rate: u32, mode: GmMode) -> Result<Self, String> {
         let sr = sample_rate.max(8000);
         let settings = SynthesizerSettings::new(sr as i32);
         let synth = Synthesizer::new(&sf.font, &settings).map_err(|e| format!("failed to init GM synthesizer: {e}"))?;
-        Ok(Self { seq: Mt32Sequencer::new(), synth, sample_rate: sr as f64, tick_accum: 0.0, events: Vec::with_capacity(64), left: Vec::new(), right: Vec::new() })
+        let mut p = Self { mode, seq: Mt32Sequencer::new(), synth, sample_rate: sr as f64, tick_accum: 0.0, events: Vec::with_capacity(64), left: Vec::new(), right: Vec::new() };
+        p.apply_mode_setup();
+        Ok(p)
+    }
+
+    pub fn mode(&self) -> GmMode {
+        self.mode
+    }
+
+    fn apply_mode_setup(&mut self) {
+        if self.mode == GmMode::Mt32SoundAlike {
+            for ch in 0..16 {
+                self.synth.process_midi_message(ch, 0xB0, 91, MT32_SOUNDALIKE_REVERB_SEND);
+                self.synth.process_midi_message(ch, 0xB0, 93, MT32_SOUNDALIKE_CHORUS_SEND);
+            }
+        }
     }
 
     pub fn start_song(&mut self, bytes: &[u8], map: Option<&MidiChannelMap>) {
@@ -247,6 +307,7 @@ impl GmPlayer {
         self.seq.stop(&mut self.events);
         self.flush_events();
         self.synth.reset();
+        self.apply_mode_setup();
         self.seq.start_song(bytes, map);
         self.tick_accum = self.sample_rate / MDRV_TICK_HZ;
     }
@@ -263,7 +324,11 @@ impl GmPlayer {
 
     fn flush_events(&mut self) {
         for raw_ev in self.events.drain(..) {
-            let ev = map_mt32_event_to_gm(raw_ev);
+            let ev = match self.mode {
+                GmMode::GeneralMidi => map_mt32_event_to_gm(raw_ev),
+                // The sound-alike bank is laid out like the MT-32 itself.
+                GmMode::Mt32SoundAlike => raw_ev,
+            };
             match ev {
                 MidiEvent::NoteOn { ch, note, vel } => {
                     self.synth.note_on(ch as i32, note as i32, vel as i32);
@@ -298,8 +363,12 @@ impl GmPlayer {
             self.left.resize(chunk, 0.0);
             self.right.resize(chunk, 0.0);
             self.synth.render(&mut self.left[..chunk], &mut self.right[..chunk]);
+            let gain = match self.mode {
+                GmMode::GeneralMidi => 1.0,
+                GmMode::Mt32SoundAlike => MT32_SOUNDALIKE_GAIN,
+            };
             for i in 0..chunk {
-                let mono = (self.left[i] + self.right[i]) * 0.5;
+                let mono = (self.left[i] + self.right[i]) * 0.5 * gain;
                 out[pos + i] = (mono * 32_767.0).clamp(-32_767.0, 32_767.0) as i16;
             }
             self.tick_accum += chunk as f64;
@@ -325,6 +394,31 @@ mod tests {
         // Drum channel (0-based ch 9) always selects GM Standard Kit (prog 0)
         assert_eq!(map_mt32_event_to_gm(MidiEvent::ProgramChange { ch: 9, prog: 5 }), MidiEvent::ProgramChange { ch: 9, prog: 0 });
         assert_eq!(map_mt32_event_to_gm(MidiEvent::NoteOn { ch: 9, note: 38, vel: 90 }), MidiEvent::NoteOn { ch: 9, note: 38, vel: 90 });
+    }
+
+    #[test]
+    fn embedded_mt32_soundalike_bank_has_mt32_layout() {
+        let sf = load_mt32_soundalike_font().expect("embedded MT-32 sound-alike bank parses");
+        let presets: Vec<(i32, i32, String)> = sf.font.get_presets().iter().map(|p| (p.get_bank_number(), p.get_patch_number(), p.get_name().trim().to_string())).collect();
+        // MT-32 program numbers used by Bad Blood's *.MID maps, in the MT-32's own order.
+        for (prog, name) in [(3, "Elec Piano 1"), (26, "SynBrass 3"), (59, "Guitar 1"), (103, "Xylophone"), (109, "Whistle 2"), (113, "Melodic Tom")] {
+            assert!(presets.iter().any(|(b, p, n)| *b == 0 && *p == prog && n.starts_with(name)), "missing MT-32 program {prog} ({name}); have {presets:?}");
+        }
+        assert!(presets.iter().any(|(b, p, _)| *b == 128 && *p == 0), "missing MT-32 rhythm set at 128:0");
+        assert!(MT32_SOUNDALIKE_SF2.len() < 12 * 1024 * 1024, "sound-alike bank should stay small");
+    }
+
+    #[test]
+    fn mt32_soundalike_renders_audible_audio_without_any_files() {
+        let mut p = GmPlayer::new_mt32_soundalike(44_100).unwrap();
+        assert_eq!(p.mode(), GmMode::Mt32SoundAlike);
+        let map = MidiChannelMap::parse_line("(2/60,3/104,4/110,5/114,10/1)").unwrap();
+        let song: Vec<u8> = vec![0x70, 0x00, 0x30, 0x00, 0x10, 0x81, 0x82, 0x10, 0x00, 0x81, 0x82, 0x04];
+        p.start_song(&song, Some(&map));
+        let mut buf = vec![0i16; 22_050];
+        p.render_i16(&mut buf);
+        let peak = buf.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 500, "sound-alike should render audible audio, got peak={peak}");
     }
 
     #[test]

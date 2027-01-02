@@ -111,15 +111,20 @@ fn build_player(
             } else if let Some(err) = mt32_err {
                 eprintln!("Roland MT-32 unavailable: {err}");
             }
-            // Fall back to General MIDI if a SoundFont is available, otherwise AdLib.
+            // No ROMs: play the built-in MT-32 sound-alike (embedded CC0 MT-32-layout bank).
+            match MusicPlayer::new_mt32_soundalike(sample_rate) {
+                Ok(p) => {
+                    return (p, DeviceSwitchOutcome { active: MusicDevice::Mt32, notice: "MUSIC: MT-32 SOUND-ALIKE".into(), fell_back: false });
+                }
+                Err(e) => eprintln!("Failed to initialize MT-32 sound-alike: {e}"),
+            }
+            // Last resort: General MIDI if a SoundFont is available, otherwise AdLib.
             if let Some(sf) = gm_sf {
                 if let Ok(p) = MusicPlayer::new_gm(sf, sample_rate) {
-                    eprintln!("Falling back to General MIDI ({}).", sf.path.display());
-                    return (p, DeviceSwitchOutcome { active: MusicDevice::Gm, notice: "MT-32 ROMS MISSING - USING GM".into(), fell_back: true });
+                    return (p, DeviceSwitchOutcome { active: MusicDevice::Gm, notice: "MT-32 UNAVAILABLE - USING GM".into(), fell_back: true });
                 }
             }
-            eprintln!("Falling back to AdLib music.");
-            (MusicPlayer::new_adlib(sample_rate), DeviceSwitchOutcome { active: MusicDevice::Adlib, notice: "MT-32 ROMS MISSING - USING ADLIB".into(), fell_back: true })
+            (MusicPlayer::new_adlib(sample_rate), DeviceSwitchOutcome { active: MusicDevice::Adlib, notice: "MT-32 UNAVAILABLE - USING ADLIB".into(), fell_back: true })
         }
         MusicDevice::Gm => {
             if let Some(sf) = gm_sf {
@@ -357,15 +362,19 @@ fn render_music_wav(assets: &AudioAssets, device: MusicDevice, mt32_roms: Option
             seq.render_i16(&mut buf);
         }
         MusicDevice::Mt32 => {
-            let Some(roms) = mt32_roms else {
-                return Ok(false);
-            };
-            let Ok(mut p) = Mt32Player::new(roms, AUDIO_SAMPLE_RATE) else {
-                return Ok(false);
-            };
             let map = assets.track_midi_map(track);
-            p.start_song(bytes, map.as_ref());
-            p.render_i16(&mut buf);
+            if let Some(p) = mt32_roms.and_then(|roms| Mt32Player::new(roms, AUDIO_SAMPLE_RATE).ok()) {
+                let mut p = p;
+                p.start_song(bytes, map.as_ref());
+                p.render_i16(&mut buf);
+            } else {
+                // No ROMs: the built-in MT-32 sound-alike.
+                let Ok(mut p) = GmPlayer::new_mt32_soundalike(AUDIO_SAMPLE_RATE) else {
+                    return Ok(false);
+                };
+                p.start_song(bytes, map.as_ref());
+                p.render_i16(&mut buf);
+            }
         }
         MusicDevice::Gm => {
             let Some(sf) = gm_sf else {
@@ -468,6 +477,15 @@ pub fn dump_wav_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mt32_without_roms_uses_builtin_soundalike() {
+        let (player, outcome) = build_player(MusicDevice::Mt32, None, Some("no roms"), None, None, AUDIO_SAMPLE_RATE);
+        assert_eq!(outcome.active, MusicDevice::Mt32);
+        assert!(!outcome.fell_back);
+        assert_eq!(outcome.notice, "MUSIC: MT-32 SOUND-ALIKE");
+        assert_eq!(player.device(), MusicDevice::Mt32);
+    }
 
     #[test]
     fn settings_round_trip_persists_music_device() {

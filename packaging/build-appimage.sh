@@ -17,7 +17,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/bad-blood-engine"
 
 cp "$TARGET_DIR/release/bb" "$APPDIR/usr/bin/bb"
-cp LICENSE README.md docs/FORMATS.md docs/ROADMAP.md "$APPDIR/usr/share/doc/bad-blood-engine/"
+cp LICENSE README.md THIRD_PARTY.md docs/FORMATS.md docs/ROADMAP.md "$APPDIR/usr/share/doc/bad-blood-engine/"
 printf 'Version: %s\nSource: %s\n' "$VERSION" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" > "$APPDIR/usr/share/doc/bad-blood-engine/BUILD-INFO.txt"
 cp packaging/bad-blood-engine.desktop "$APPDIR/bad-blood-engine.desktop"
 cp packaging/bad-blood-engine.png "$APPDIR/bad-blood-engine.png"

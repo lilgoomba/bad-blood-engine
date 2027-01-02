@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.23 — DOSBox-verified alpha engine.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.24 — DOSBox-verified alpha engine.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -107,7 +107,7 @@ Four music devices are supported (sound effects always use the original `SND.000
 
 - **`adlib`** (default) — AdLib YM3812 OPL2 (`MDRV.C00`)
 - **`tandy`** — Tandy 1000 3-voice SN76489 PSG (`MDRV.C02`)
-- **`mt32`** — Roland MT-32 / CM-32L (`MDRV.C03` + `*.MID`, via `mt32-rs`, LGPL-2.1-or-later)
+- **`mt32`** — Roland MT-32 / CM-32L (`MDRV.C03` + `*.MID`, via `mt32-rs`, LGPL-2.1-or-later). Without ROMs it plays a built-in **MT-32 sound-alike** (see below), so only the DOS game files are needed.
 - **`gm`** — General MIDI SoundFont synthesizer (`MDRV.C03` + MT-32→GM translation, via `rustysynth`, MIT)
 
 Choose a device with `--music-device adlib|tandy|mt32|gm` or press `Shift+M` in-game to cycle devices. Selection precedence is:
@@ -126,7 +126,11 @@ Choose a device with `--music-device adlib|tandy|mt32|gm` or press `Shift+M` in-
 5. `roms/` inside the game directory
 6. `~/.local/share/bad-blood-engine/roms`
 
-If `mt32` is selected without valid ROMs, the engine falls back cleanly to **General MIDI** when a SoundFont is available, or **AdLib** otherwise.
+If `mt32` is selected and no valid ROMs are found, the engine plays the built-in **MT-32 sound-alike** instead. Nothing extra is needed: the sound-alike SoundFont is embedded in the executable, so the original DOS game files are enough.
+
+**MT-32 sound-alike (no ROMs needed):** The sound-alike uses an embedded subset of *MT Retro Dreams* by Yingchun Soul, a CC0 / public-domain MT-32-style SoundFont (see `THIRD_PARTY.md`). Its bank 0 follows the MT-32's own program order and its rhythm bank follows the MT-32 rhythm layout, so the game's MT-32 program numbers and rhythm notes are played unchanged, with no MT-32→GM translation. Bad Blood's MT-32 driver sends only program changes, notes and all-notes-off: no SysEx, custom timbres or pitch bend. The output gain and reverb send are tuned against real MT-32 renders, and chorus is off because the MT-32 has none. Levels of the instruments the game uses were balanced against those renders, and the Melodic Tom's pitch tracking was corrected. Supplying ROMs still gives exact MT-32 / CM-32L emulation.
+
+The plain `gm` device is unchanged: it keeps the MT-32→GM program translation and the GM SoundFont, for players who prefer a General MIDI rendition.
 
 **General MIDI SoundFont:** The Linux AppImage bundles the freely redistributable Public Domain General MIDI SoundFont `sf_GMbank.sf2` from [Csound](https://github.com/csound/csound/blob/develop/samples/sf_GMbank.sf2) (not committed to git; attribution and license are included in the AppImage). You can override it with your own `.sf2` file via `--soundfont <file>`, `BB_SOUNDFONT`, or by placing a `.sf2` file in a `soundfonts/` folder next to the AppImage, next to the executable, inside the game directory, or in `~/.local/share/bad-blood-engine/soundfonts`.
 
