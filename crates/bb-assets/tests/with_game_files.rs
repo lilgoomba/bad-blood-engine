@@ -697,3 +697,42 @@ fn bote_boarding_water_movement_and_disembarking() {
     }
     assert!(deep.is_some(), "open water has no land within 2 cells");
 }
+
+#[test]
+fn water_cells_are_animated_from_water_frames() {
+    use bb_assets::water::WaterAnim;
+    let Some(dir) = game_dir() else { return };
+    let mut maps = [WorldMap::load(&dir, 0).unwrap(), WorldMap::load(&dir, 1).unwrap(), WorldMap::load(&dir, 2).unwrap()];
+    let original = maps[0].cells.clone();
+    let cell = |cells: &[u8], id: usize| cells[id * 64..id * 64 + 64].to_vec();
+    let mut water = WaterAnim::load(&dir).unwrap();
+    assert!(water.is_loaded());
+    let frames = water.current_frames();
+    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), vec![524, 525, 526, 527, 540, 541, 542, 543]);
+    assert!(frames.iter().all(|f| f.2), "every water record has started copying");
+    water.apply(&mut maps);
+    for (dst, src, _) in &frames {
+        let d = *dst as usize;
+        assert_ne!(cell(&maps[0].cells, d), cell(&original, d), "cell {d} still shows placeholder art");
+        assert_eq!(cell(&maps[0].cells, d), cell(&original, *src as usize));
+        let range = if d < 540 { 569..=575 } else { 553..=559 };
+        assert!(range.contains(src), "cell {d} uses frame {src}");
+    }
+    // Source frames themselves are never overwritten.
+    for id in (553..=559).chain(569..=575) {
+        assert_eq!(cell(&maps[0].cells, id), cell(&original, id));
+    }
+    let mut seen: Vec<std::collections::BTreeSet<u16>> = vec![Default::default(); 8];
+    for _ in 0..200 {
+        water.tick(&mut maps);
+        for (k, (dst, src, _)) in water.current_frames().iter().enumerate() {
+            let range = if *dst < 540 { 569..=575 } else { 553..=559 };
+            assert!(range.contains(src));
+            assert_eq!(cell(&maps[0].cells, *dst as usize), cell(&original, *src as usize));
+            seen[k].insert(*src);
+        }
+    }
+    for (k, s) in seen.iter().enumerate() {
+        assert!(s.len() >= 5, "water record {k} animates through its frames, saw {s:?}");
+    }
+}

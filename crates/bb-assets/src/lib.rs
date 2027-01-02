@@ -21,6 +21,7 @@ pub mod palette;
 pub mod shape;
 pub mod sn76489;
 pub mod story;
+pub mod water;
 pub mod world;
 
 use std::fmt;

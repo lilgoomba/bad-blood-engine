@@ -3,6 +3,7 @@
 use bb_assets::gamedir::GameDir;
 use bb_assets::map::{WorldMap, MAP_PIXELS};
 use bb_assets::palette::Palette;
+use bb_assets::water::WaterAnim;
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::pixels::PixelFormatEnum;
@@ -44,8 +45,10 @@ fn run() -> Result<(), String> {
 
     let dir = GameDir::discover(game_dir.as_deref()).map_err(|e| e.to_string())?;
     let pal = Palette::from_lzw(&dir.read_file("VPAL.C00").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let maps = [WorldMap::load(&dir, 0).map_err(|e| e.to_string())?, WorldMap::load(&dir, 1).map_err(|e| e.to_string())?, WorldMap::load(&dir, 2).map_err(|e| e.to_string())?];
+    let mut maps = [WorldMap::load(&dir, 0).map_err(|e| e.to_string())?, WorldMap::load(&dir, 1).map_err(|e| e.to_string())?, WorldMap::load(&dir, 2).map_err(|e| e.to_string())?];
     let mut cur = (layer as usize).min(2);
+    let mut water = WaterAnim::load(&dir).unwrap_or_default();
+    water.apply(&mut maps);
     let mut rgb = vec![0u8; VIEW_W * VIEW_H * 3];
 
     if let Some(out) = screenshot {
@@ -98,6 +101,7 @@ fn run() -> Result<(), String> {
             cam_y = (cam_y + step).min((MAP_PIXELS - VIEW_H) as i32);
         }
 
+        water.tick(&mut maps);
         maps[cur].render_viewport_rgb(&pal, cam_x, cam_y, &mut rgb, VIEW_W, VIEW_H, 0, 0, VIEW_W, VIEW_H);
         tex.update(None, &rgb, VIEW_W * 3).map_err(|e| e.to_string())?;
         canvas.clear();

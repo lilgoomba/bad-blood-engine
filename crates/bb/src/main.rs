@@ -22,6 +22,7 @@ use bb_assets::map::{terrain, WorldMap, CELL_SIZE, MAP_PIXELS};
 use bb_assets::msg::{DialogueDb, MessageTable, VWinTiles};
 use bb_assets::palette::Palette;
 use bb_assets::shape::ShapeTable;
+use bb_assets::water::WaterAnim;
 use bb_assets::world::{collides_with_entity, step_delta, try_step, try_step_boat, use_bote, BoteUse, BuildingData, Direction, InitialState, PlayerPos, StepOutcome, StoryState};
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Mod, Scancode};
@@ -471,7 +472,10 @@ impl Assets {
             dir.read_file("VDAY.C02").ok().and_then(|b| ShapeTable::from_lzw(&b).ok()),
             dir.read_file("VDAY.C03").ok().and_then(|b| ShapeTable::from_lzw(&b).ok()),
         ];
-        let maps = [WorldMap::load(dir, 0)?, WorldMap::load(dir, 1)?, WorldMap::load(dir, 2)?];
+        let mut maps = [WorldMap::load(dir, 0)?, WorldMap::load(dir, 1)?, WorldMap::load(dir, 2)?];
+        // Replace the placeholder digit art in the water cells with water frames.
+        let water = WaterAnim::load(dir).unwrap_or_default();
+        water.apply(&mut maps);
         let buildings = BuildingData::load(dir).unwrap_or_default();
         let initial = InitialState::load_or_default(dir);
         let gam = save_store.read_slot(dir, save_slot).ok().and_then(|(b, _)| GameState::parse(&b).ok()).or_else(|| GameState::load_initial(dir).ok());
@@ -677,6 +681,7 @@ struct State {
     phase_clock_raw: u16,
     story: StoryState,
     machinery: Machinery,
+    water: WaterAnim,
     maps: [WorldMap; 3],
     initial_story: StoryState,
     initial_topics: Vec<usize>,
@@ -1834,6 +1839,7 @@ impl State {
         self.machinery.load_from_gam(bytes);
         for _ in 0..8 {
             self.machinery.tick(&mut self.maps);
+            self.water.tick(&mut self.maps);
         }
 
         self.projectiles.clear();
@@ -3390,6 +3396,7 @@ fn run() -> Result<(), String> {
         phase_clock_raw: start_clock_raw,
         story: StoryState::default(),
         machinery: Machinery::default(),
+        water: WaterAnim::load(&game_dir).unwrap_or_default(),
         maps: assets.maps.clone(),
         initial_story: StoryState::default(),
         initial_topics: Vec::new(),
@@ -3411,6 +3418,7 @@ fn run() -> Result<(), String> {
     if start_gam_raw.len() == GAM_FILE_SIZE && cli.save_slot != 99 {
         state.machinery.load_from_gam(&start_gam_raw);
         state.machinery.tick(&mut state.maps);
+        state.water.tick(&mut state.maps);
     }
     state.initial_topics = state.known_topics.clone();
     state.initial_items = state.item_types.clone();
@@ -3503,6 +3511,7 @@ fn run() -> Result<(), String> {
     if let Some(shot_path) = &cli.screenshot {
         for _ in 0..8 {
             state.machinery.tick(&mut state.maps);
+            state.water.tick(&mut state.maps);
         }
         render_frame(&assets, &state, &game_dir, &mut rgb);
         save_png_scaled(shot_path, &rgb, SCREEN_W, SCREEN_H, cli.scale)?;
@@ -3833,6 +3842,7 @@ fn run() -> Result<(), String> {
         if state.mode == Mode::World {
             state.tick_world(&assets);
             state.machinery.tick(&mut state.maps);
+            state.water.tick(&mut state.maps);
             if matches!(state.panel, ActivePanel::None) {
                 let kb = events.keyboard_state();
                 if state.free_cam {

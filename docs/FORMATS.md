@@ -217,3 +217,10 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 - Drawing `0x0ccf2`: while aboard, `VOBJ.C00` shape `facing + 6` (facing `0..3`) is drawn at the player position before the player sprite.
 - Step sound `0x026a4`: aboard, `SND.000` effect 2.
 - Save: `DS:0x77ce` is the `u16` at `GAM+5863`.
+
+### Animated water (0.1.0-alpha.22)
+
+- `VCELL.C00` cells 524..=527 (digits 1-4 on dark blue) and 540..=543 (digits 5-8 on olive) are placeholders. They are the bulk of the overworld water (`TYPE == 0x40`); the animation frames 553..=559 and 569..=575 are stored in `VCELL.C00` but never placed on the map.
+- `GAME.EXE` keeps eight animation records, listed by pointer at `DS:0x3fee` (records at `DS:0x3ece`..`0x3fca`, 36 bytes each, all on layer 0, sharing the script at `DS:0x3e5a`). Each main-loop pass (`0x0b2dd`, called from `0x02ce2` and `0x02da5`) runs the patch bytecode VM (`0x121c2`) for each active record whose layer is the current layer. Once the script has set the copy flag at record `+0x10`, the record's source cell pixels (record `+0x0a`) are copied over its destination cell pixels (record `+0x08`), and screen cells showing that destination are marked dirty.
+- Destinations 524..=527 cycle through frames 569..=575, and 540..=543 through 553..=559. The script moves the source back and forth across the range, holds each frame for a few passes, and uses a random delay (opcode 12). The four records of each set start with phase offsets 0, 20, 14 and 3 (record `+0x20`), so neighbouring cells ripple out of step. There is no palette cycling.
+- The engine runs the same records and script from the user's `GAME.EXE` and rewrites the placeholder cells in the loaded overworld, so `bb` and `bbview` both draw water. It runs the records ahead at load until every placeholder has received a frame.
