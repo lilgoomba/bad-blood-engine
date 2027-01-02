@@ -2,7 +2,7 @@
 
 An open-source re-implementation engine for Origin Systems' *Bad Blood* (1990, MS-DOS). It is written independently in Rust with SDL2. Linux first, with portable Windows builds.
 
-**0.1.0-alpha.22 — early engine foundation, not yet a full playable remake.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
+**0.1.0-alpha.23 — DOSBox-verified alpha engine.** Play with your own original DOS game files. No original game files, extracted graphics, audio, or game text are included in this repository or its packaged builds. This is an independent, unofficial project, not affiliated with or endorsed by Origin Systems, Electronic Arts, or Chris Roberts.
 
 - Format documentation: [docs/FORMATS.md](docs/FORMATS.md)
 - Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -84,8 +84,8 @@ For example, if `bad-blood-engine-0.1.0-alpha.19-x86_64.AppImage` is in `~/games
 | `T` | Talk to a nearby NPC |
 | `I` | Inventory: list carried items. `Enter`/`Space` shows the next page if the list is longer than the window, otherwise closes it. `I` or `Esc` closes it. There is no drop command. |
 | `E` | Examine a carried item. If nothing is carried, shows that message. |
-| `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is readied for `Space` attacks (auto-loading from reserve ammo if empty). Ammo items reload their matching weapon. Other items show their use message. |
-| `O` | Options: Pause game, save game (`GAM.000`–`GAM.002` with editable save name), load game, Wimp Mode / Warrior Mode, use joystick (not yet implemented), Quit. Saves are written to `$XDG_DATA_HOME/bad-blood-engine/saves/` (`~/.local/share/bad-blood-engine/saves/`) or `--save-dir`, falling back to DOS `GAM.00x` files in the game folder. |
+| `U` | Use a carried item. Food restores 8 HP, up to the character maximum, and is consumed. A weapon is readied for `Space` attacks (auto-loading from reserve ammo if empty). Ammo items reload their matching weapon. Using `a bote` near water boards it (and near land leaves it). Other items show their use message. |
+| `O` | Options: Pause game, save game (`GAM.000`–`GAM.002` with editable save name), load game, Wimp Mode / Warrior Mode, use joystick (with original `MSG.C00` #34/#35 calibration and hot-plugging), Quit. Saves are written to `$XDG_DATA_HOME/bad-blood-engine/saves/` (`~/.local/share/bad-blood-engine/saves/`) or `--save-dir`, falling back to DOS `GAM.00x` files in the game folder. |
 | `G` | Pick up a nearby ground item |
 | `M` | Toggle music on/off (start silent with `--no-sound`; `--dump-audio <dir>` writes WAV samples) |
 | `Shift+M` | Cycle music device (`AdLib` → `Tandy` → `Roland MT-32` → `General MIDI`) and save the choice |

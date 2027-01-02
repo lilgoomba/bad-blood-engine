@@ -122,7 +122,7 @@ Decoded from `GAME.EXE`'s 71-entry save table at `DS:0x6006`:
 | `+13219` | 2 B | `DS:0x5f8e` | Sealed entrance index (`68`, cleared to `0xffff` by event 10) |
 | `+13223` | 2 B | `DS:0x5d3b` | Wimp Mode flag (`0` = Warrior, `1` = Wimp) |
 | `+13227` | 256 B | `DS:0x3402` | 16 × 16-byte trigger/portal zones |
-| `+13483` | 1,172 B | `DS:0x370a..3e44` | 35 dynamic map/door/switch patch records (preserved verbatim until Phase 3) |
+| `+13483` | 1,172 B | `DS:0x370a..3e44` | 35 dynamic map/door/switch patch records (executed by `1090:0c2` VM at 18.2 Hz and saved/restored in `GAM.00x`) |
 
 ## 6b. Monster Spawn Table (`GEN.000`), `THG.DAT`, Day/Night (`VDAY.C00..03`) & Sprite Strides
 

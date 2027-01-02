@@ -16,7 +16,7 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
 name = "bb"
-version = "0.1.0-alpha.22"
+version = "0.1.0-alpha.23"
 dependencies = [
  "bb-assets",
  "png",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "bb-assets"
-version = "0.1.0-alpha.22"
+version = "0.1.0-alpha.23"
 dependencies = [
  "mt32-rs",
  "rustysynth",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "bbview"
-version = "0.1.0-alpha.22"
+version = "0.1.0-alpha.23"
 dependencies = [
  "bb-assets",
  "png",

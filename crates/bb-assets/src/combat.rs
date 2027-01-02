@@ -496,18 +496,26 @@ pub fn compute_splash_damage(raw_damage: i32, defense: i32, target_hp: i32, is_p
     compute_damage(capped, defense)
 }
 
-/// Exact `GAME.EXE` `0x0df62..0x0dfe5` piercing/overkill continuation damage calculation:
-/// - Bazooka (template 7) never pierces (`0x0dfa1`).
-/// - If `net_damage = raw_damage - defense` exceeds `target_hp_before`, returns `Some(net_damage - target_hp_before)`
-///   so the cloned projectile continues along its remaining range with the leftover damage.
-/// - Returns `None` if deflected, non-lethal, zero leftover (despawns at `0x0e496`), or bazooka.
+/// Exact `GAME.EXE` `0x0d9f4..0x0da43` + `0x0dec2..0x0dfe5` piercing/overkill continuation calculation:
+/// - Bazooka (template 7) and Grenade (template 8) never pierce (`0x0d9f8`, `0x0dfa1`).
+/// - On impact (`0x0d9f4..0x0da43`), non-explosive shots cap `proj.raw_damage` to
+///   `target_hp_before + defense` whenever `raw_damage - defense > target_hp_before`.
+/// - During damage resolution (`0x0dec2..0x0df83`), `eff_defense` is `0` if `armor_bypass`
+///   (`entity[+0x0f] == 1`) is set, otherwise `defense`.
+/// - For normal targets (`armor_bypass == false`), the pre-cap makes `leftover == 0`, so the
+///   cloned projectile despawns on the next tick at `0x0e496` (`raw_damage <= 0`) and shots do
+///   not pierce through killed targets. Only when `armor_bypass == true` can `leftover > 0`
+///   continue along the remaining range.
 #[inline]
-pub fn compute_overkill_pierce(raw_damage: i32, defense: i32, target_hp_before: i32, tmpl_idx: usize) -> Option<i32> {
-    if tmpl_idx == 7 {
+pub fn compute_overkill_pierce(raw_damage: i32, defense: i32, target_hp_before: i32, tmpl_idx: usize, armor_bypass: bool) -> Option<i32> {
+    if tmpl_idx == 7 || tmpl_idx == 8 {
         return None;
     }
-    let net = compute_damage(raw_damage, defense)?;
-    let leftover = net - target_hp_before.max(0);
+    let hp = target_hp_before.max(0);
+    let capped_raw = if raw_damage > defense && raw_damage - defense > hp { hp + defense } else { raw_damage };
+    let eff_defense = if armor_bypass { 0 } else { defense };
+    let net = compute_damage(capped_raw, eff_defense)?;
+    let leftover = net - hp;
     (leftover > 0).then_some(leftover)
 }
 
@@ -701,16 +709,19 @@ mod tests {
 
     #[test]
     fn overkill_pierce_continuation_rules() {
-        // 20 dmg vs 4 armor -> 16 net; target has 10 HP -> 6 leftover continues
-        assert_eq!(compute_overkill_pierce(20, 4, 10, 6), Some(6));
-        // Exact lethal (14 dmg - 4 armor = 10 net == 10 HP) -> 0 leftover -> stops
-        assert_eq!(compute_overkill_pierce(14, 4, 10, 6), None);
+        // Normal target (armor_bypass=false): 0x0da40 caps raw to hp+def (14), so leftover is 0 -> stops
+        assert_eq!(compute_overkill_pierce(20, 4, 10, 6, false), None);
+        // Exact lethal -> 0 leftover -> stops
+        assert_eq!(compute_overkill_pierce(14, 4, 10, 6, false), None);
         // Non-lethal -> stops
-        assert_eq!(compute_overkill_pierce(10, 4, 10, 6), None);
+        assert_eq!(compute_overkill_pierce(10, 4, 10, 6, false), None);
         // Deflected -> stops
-        assert_eq!(compute_overkill_pierce(4, 4, 10, 6), None);
-        // Bazooka (template 7) never pierces (GAME.EXE 0x0dfa1)
-        assert_eq!(compute_overkill_pierce(35, 0, 5, 7), None);
+        assert_eq!(compute_overkill_pierce(4, 4, 10, 6, false), None);
+        // Armor-bypass target (entity[+0x0f] == 1 at 0x0dec2): capped raw 14 - 0 eff_def - 10 hp = 4 leftover
+        assert_eq!(compute_overkill_pierce(20, 4, 10, 6, true), Some(4));
+        // Bazooka (7) and Grenade (8) never pierce (GAME.EXE 0x0d9f8, 0x0dfa1)
+        assert_eq!(compute_overkill_pierce(35, 4, 5, 7, true), None);
+        assert_eq!(compute_overkill_pierce(35, 4, 5, 8, true), None);
     }
 
     #[test]

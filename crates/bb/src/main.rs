@@ -798,7 +798,7 @@ impl State {
         self.spawn_weapon_projectile(true, tmpl_idx, self.facing, px, py, self.player.layer, self.player.building_id, self.player.floor);
         self.player_attack_anim = 6;
         let cd = assets.combat.player_stats(self.char_idx, self.wimp_mode).attack_cooldown;
-        self.player_attack_cooldown = if cd >= 100 { 6 } else { cd.max(8) };
+        self.player_attack_cooldown = if cd >= 100 { 2 } else { cd.max(3) };
         let burst = WeaponTemplate::burst_count(tmpl_idx);
         if burst > 1 {
             self.player_burst_left = burst - 1;
@@ -1078,7 +1078,10 @@ impl State {
                     break;
                 }
 
-                // 2. Entity collision
+                // 2. Entity collision (GAME.EXE 0x0d8ce: grenades, template 8, fly over entities and detonate on wall/end-of-range)
+                if proj.tmpl_idx == 8 {
+                    continue;
+                }
                 if proj.from_player {
                     // Check wilderness monsters
                     if proj.building_id.is_none() {
@@ -1114,7 +1117,7 @@ impl State {
                                     if self.monsters[mi].hp <= 0 {
                                         self.kill_monster(mi, assets);
                                         if !proj.explosive {
-                                            pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx);
+                                            pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx, false);
                                         }
                                     }
                                 }
@@ -1181,7 +1184,7 @@ impl State {
                                 if self.npcs[ni].hp <= 0 {
                                     self.kill_npc(ni, assets);
                                     if !proj.explosive {
-                                        pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx);
+                                        pierced_leftover = compute_overkill_pierce(proj.raw_damage, def, hp_before, proj.tmpl_idx, false);
                                     }
                                 }
                             }
@@ -2050,7 +2053,7 @@ impl State {
                         anim_tick: ((seed >> 20) as usize) % 4,
                         hp,
                         hostile: true,
-                        attack_cooldown: 10,
+                        attack_cooldown: 3,
                         alive: true,
                         corpse_anim: None,
                     });
@@ -2088,7 +2091,7 @@ impl State {
 
     fn step_player(&mut self, dir: Direction, assets: &Assets) -> StepOutcome {
         self.facing = dir;
-        self.player_moving_ticks = 10;
+        self.player_moving_ticks = 3;
 
         let (dx, dy) = step_delta(dir);
         let tx = self.player.cell_x + dx;
@@ -2261,7 +2264,7 @@ impl State {
             }
         }
 
-        if self.world_tick % 8 == 0 && !self.free_cam {
+        if self.world_tick % 2 == 0 && !self.free_cam {
             for i in 0..self.npcs.len() {
                 let (alive, hostile, layer, bld, floor, cx, cy, mtype, cd) = {
                     let n = &self.npcs[i];
@@ -2295,7 +2298,7 @@ impl State {
                 let aligned = dx.abs() <= 1 || dy.abs() <= 1;
                 if aligned && dist <= range + 1 && cd == 0 {
                     self.spawn_weapon_projectile(false, tmpl_idx, dir, cx * CELL_SIZE as i32 + 4, cy * CELL_SIZE as i32 + 4, layer, bld, floor);
-                    self.npcs[i].attack_cooldown = stats.attack_cooldown.max(16);
+                    self.npcs[i].attack_cooldown = stats.attack_cooldown.saturating_mul(2).max(6);
                 } else if dist > 1 {
                     let dirs = if dx.abs() >= dy.abs() {
                         [if dx > 0 { Direction::East } else { Direction::West }, if dy > 0 { Direction::South } else { Direction::North }]
@@ -2354,7 +2357,7 @@ impl State {
                     let aligned = dx.abs() <= 1 || dy.abs() <= 1;
                     if aligned && dist <= range + 1 && cd == 0 {
                         self.spawn_weapon_projectile(false, tmpl_idx, dir, cx * CELL_SIZE as i32 + 4, cy * CELL_SIZE as i32 + 4, layer, None, 0);
-                        self.monsters[i].attack_cooldown = stats.attack_cooldown.max(16);
+                        self.monsters[i].attack_cooldown = stats.attack_cooldown.saturating_mul(2).max(6);
                     } else if dist > 1 {
                         let dirs = if dx.abs() >= dy.abs() {
                             [if dx > 0 { Direction::East } else { Direction::West }, if dy > 0 { Direction::South } else { Direction::North }]
@@ -2381,7 +2384,7 @@ impl State {
             }
         }
 
-        if self.world_tick % 18 != 0 {
+        if self.world_tick % 5 != 0 {
             return;
         }
 
@@ -3563,6 +3566,9 @@ fn run() -> Result<(), String> {
     let mut last_joy_menu_step = Instant::now();
     let mut last_title = Instant::now();
     let mut last_step = Instant::now();
+    // GAME.EXE 0x00b27 / 0x0153a paces the main loop to 1 DOS INT 1Ch tick (~18.2065 Hz = 54.925 ms).
+    const WORLD_TICK_INTERVAL: Duration = Duration::from_micros(54_925);
+    let mut last_world_tick = Instant::now();
 
     while !state.should_quit {
         for event in events.poll_iter() {
@@ -3840,9 +3846,17 @@ fn run() -> Result<(), String> {
         }
 
         if state.mode == Mode::World {
-            state.tick_world(&assets);
-            state.machinery.tick(&mut state.maps);
-            state.water.tick(&mut state.maps);
+            let mut ticks_run = 0;
+            while last_world_tick.elapsed() >= WORLD_TICK_INTERVAL && ticks_run < 4 {
+                last_world_tick += WORLD_TICK_INTERVAL;
+                state.tick_world(&assets);
+                state.machinery.tick(&mut state.maps);
+                state.water.tick(&mut state.maps);
+                ticks_run += 1;
+            }
+            if last_world_tick.elapsed() >= WORLD_TICK_INTERVAL * 4 {
+                last_world_tick = Instant::now();
+            }
             if matches!(state.panel, ActivePanel::None) {
                 let kb = events.keyboard_state();
                 if state.free_cam {

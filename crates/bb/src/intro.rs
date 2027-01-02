@@ -911,8 +911,9 @@ fn draw_paragraph_at(rgb: &mut [u8], font: &bb_assets::font::IntroFont, text: &[
     if left == 8 {
         return crate::ui::draw_intro_paragraph(rgb, font, text, color, top);
     }
-    // Final page: draw the single line starting at x = 0, matching the cursor set by BADB.EXE.
-    let mut x = left;
+    // Final page: BADB.EXE 0x04568 sets DS:0x36a5 = 2 (centered alignment) across the 320px screen.
+    let total_w: i32 = text.iter().filter(|&&c| c != b'\n').map(|&c| font.width(c) as i32).sum();
+    let mut x = if left == 0 { (SCREEN_W as i32 - total_w) / 2 } else { left };
     for &c in text {
         if c == b'\n' {
             continue;
